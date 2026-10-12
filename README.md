@@ -37,7 +37,7 @@ services:
       - /srv/torrents/complete:/app/torrents:ro
 ```
 
-Login tokens are signed with `JWT_SECRET`; if you leave it empty the app generates a random one on first start and keeps it in `data/jwt-secret`.
+Login tokens are signed with `JWT_SECRET`; if you leave it empty the app generates a random one on first start and keeps it in `data/jwt-secret`. A login lasts 30 days and renews itself while the app is in use, so it only expires after a month without opening it.
 
 ### Option 2: Local Install (Bare Metal)
 

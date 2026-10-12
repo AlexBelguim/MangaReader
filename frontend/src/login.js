@@ -22,6 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         try {
             await api.login(username, password);
+            await offerToSavePassword(username, password);
             window.location.href = '/';
         } catch (error) {
             errorMsg.textContent = error.message;
@@ -29,3 +30,22 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 });
+
+/**
+ * The form never really submits (fetch + redirect), so password managers
+ * can miss the login. Where the Credential Management API exists
+ * (Chrome/Edge), hand the browser the credential explicitly. Never blocks the
+ * redirect for long and never fails the login.
+ */
+async function offerToSavePassword(username, password) {
+    if (!window.PasswordCredential || !navigator.credentials?.store) return;
+    try {
+        const credential = new PasswordCredential({ id: username, password, name: username });
+        await Promise.race([
+            navigator.credentials.store(credential),
+            new Promise(resolve => setTimeout(resolve, 2000))
+        ]);
+    } catch (e) {
+        console.warn('[Login] Could not offer to save the password:', e);
+    }
+}

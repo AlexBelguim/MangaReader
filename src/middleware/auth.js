@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import { CONFIG } from '../config.js';
 import { logger } from '../logger.js';
 import { usersDb } from '../db/users.js';
+import { signToken, TOKEN_REFRESH_AFTER_SECONDS } from '../controllers/auth_controller.js';
 
 export const auth = (req, res, next) => {
     // Allow public access to certain routes if needed (e.g., covers)
@@ -60,8 +61,11 @@ const DOWNLOAD_PATH_RE = /download|check|scan|cbz|auto-check|queue/;
  *  - user:  GET always; mutations need canDownload / canEdit by path
  *
  * Role/flags are re-read from the DB on every request (a single cheap SQLite
- * lookup) so admin-panel changes apply immediately instead of after the 7d
- * token expires.
+ * lookup) so admin-panel changes apply immediately instead of when the
+ * token is next renewed.
+ *
+ * Also renews the session: a user token more than a day old gets a fresh
+ * one in the X-Refreshed-Token response header (see auth_controller.js).
  */
 export const guardPermissions = (req, res, next) => {
     // Path exempted by the auth middleware (e.g. /scrapers/proxy-cover) —
@@ -84,6 +88,13 @@ export const guardPermissions = (req, res, next) => {
     req.user.role = row.role || 'user';
     req.user.canDownload = !!row.can_download;
     req.user.canEdit = !!row.can_edit;
+
+    // Sliding session. Set before the permission checks below so even a 403
+    // carries it; the frontend api layer swaps it in. Demo tokens returned
+    // above and keep their fixed lifetime.
+    if (Date.now() / 1000 - (req.user.iat || 0) > TOKEN_REFRESH_AFTER_SECONDS) {
+        res.setHeader('X-Refreshed-Token', signToken({ ...req.user, username: row.username }));
+    }
 
     if (req.user.role === 'admin') return next();
 

@@ -5,6 +5,31 @@
 
 const TOKEN_KEY = 'manga_auth_token';
 
+/**
+ * An Error that carries the HTTP status, so callers can tell "the session is
+ * over" (401) from "the server is down/restarting" (5xx) or "no network at
+ * all" (no status: fetch itself rejected).
+ */
+function httpError(message, status) {
+    const error = new Error(message);
+    error.status = status;
+    return error;
+}
+
+/**
+ * The payload of a JWT, or null. Not verified (the server does that); only
+ * used to compare our own tokens and as a stand-in user while offline.
+ */
+function tokenClaims(token) {
+    try {
+        const b64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        return JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+        return null;
+    }
+}
+
 class ApiClient {
     constructor() {
         this.baseUrl = '/api';
@@ -46,6 +71,34 @@ class ApiClient {
     }
 
     /**
+     * Keep a renewed token the server sent in X-Refreshed-Token (it does once
+     * the current one is a day old). Only a newer token for the same user
+     * replaces the stored one: the service worker replays cached API
+     * responses offline, headers included, and a late response must not
+     * bring back a token after logout.
+     */
+    adoptRefreshedToken(token) {
+        if (!token) return;
+        const current = tokenClaims(this.getToken());
+        const next = tokenClaims(token);
+        if (!current || !next || next.id !== current.id) return;
+        if ((next.iat || 0) <= (current.iat || 0)) return;
+        this.setToken(token);
+    }
+
+    /**
+     * The user as recorded in the stored token (role + flags when it was
+     * signed, so at most about a day old). A stand-in for /auth/me while the
+     * server can't be reached; the server still checks everything.
+     */
+    tokenUser() {
+        const claims = tokenClaims(this.getToken());
+        if (!claims) return null;
+        const { id, username, role, canDownload, canEdit } = claims;
+        return { id, username, role, canDownload: !!canDownload, canEdit: !!canEdit };
+    }
+
+    /**
      * Make an API request
      */
     async request(endpoint, options = {}) {
@@ -73,10 +126,15 @@ class ApiClient {
                 headers
             });
 
-            // Handle auth errors
+            // Sliding session: the server renews a day-old token on any request
+            this.adoptRefreshedToken(response.headers.get('X-Refreshed-Token'));
+
+            // Handle auth errors. The server keeps 401 for "invalid, expired or
+            // deleted session" (anything else is 403/5xx), so this is the one
+            // status that logs out.
             if (response.status === 401) {
                 this.onUnauthorized();
-                throw new Error('Authentication required');
+                throw httpError('Authentication required', 401);
             }
 
             // A non-JSON answer (a proxy error page, an HTML error) is reported
@@ -87,11 +145,11 @@ class ApiClient {
                 data = text ? JSON.parse(text) : {};
             } catch (e) {
                 const snippet = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
-                throw new Error(`Server answered HTTP ${response.status}${snippet ? `: ${snippet}` : ''}`);
+                throw httpError(`Server answered HTTP ${response.status}${snippet ? `: ${snippet}` : ''}`, response.status);
             }
 
             if (!response.ok) {
-                throw new Error(data.error || `Request failed: ${response.status}`);
+                throw httpError(data.error || `Request failed: ${response.status}`, response.status);
             }
 
             return data;

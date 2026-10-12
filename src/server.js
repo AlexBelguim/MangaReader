@@ -460,7 +460,10 @@ app.use('/api', (err, req, res, next) => {
   const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600
     ? err.status
     : (err?.type === 'entity.parse.failed' ? 400 : 500);
-  res.status(status).json({ error: err?.message || 'Internal server error' });
+  // 401 means "your session is over" to the frontend, which logs out on it.
+  // Only the auth middleware says that; a 401 bubbling up from an upstream
+  // service (AniList, qBittorrent...) is that service's problem, so 502.
+  res.status(status === 401 ? 502 : status).json({ error: err?.message || 'Internal server error' });
 });
 
 // ==================== AUTO-CHECK SCHEDULER ====================

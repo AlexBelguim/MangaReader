@@ -28,14 +28,19 @@ class App {
         }
 
         // Load the current user (role + permissions) for role-aware UI.
-        // If the account was deleted or the token is stale, start over.
+        // Only a 401 (token invalid/expired, account deleted) ends the
+        // session, and api.request has already cleared the token and gone to
+        // the login page for it. Offline (the service worker answers 503), a
+        // proxy 502 while the server restarts, a 500: keep the token, start
+        // with the user recorded in it, and ask again until the server answers.
         try {
             const { user } = await api.me();
             setSessionUser(user);
         } catch (e) {
-            api.clearToken();
-            window.location.href = '/login.html';
-            return;
+            if (e.status === 401) return;
+            console.warn('[App] Could not load the current user, using the token until the server answers:', e.message);
+            setSessionUser(api.tokenUser());
+            this.retryLoadUser();
         }
 
         // Connect to Socket.io
@@ -54,6 +59,21 @@ class App {
         this.hideLoading();
 
         console.log('[App] Ready');
+    }
+
+    /**
+     * Retry /auth/me with backoff (5s doubling to 5 min) after it failed at
+     * boot for a reason other than a 401, then swap in the real user.
+     */
+    retryLoadUser(delay = 5000) {
+        setTimeout(async () => {
+            try {
+                const { user } = await api.me();
+                setSessionUser(user);
+            } catch (e) {
+                if (e.status !== 401) this.retryLoadUser(Math.min(delay * 2, 5 * 60 * 1000));
+            }
+        }, delay);
     }
 
     /**

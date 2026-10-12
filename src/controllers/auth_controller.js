@@ -3,7 +3,14 @@ import { CONFIG } from '../config.js';
 import { logger } from '../logger.js';
 import { usersDb } from '../db/users.js';
 
-const signToken = (user, expiresIn = '7d') => jwt.sign(
+// A login lasts 30 days and slides: once a token is a day old, the next API
+// request gets a fresh one back (guardPermissions, X-Refreshed-Token), so
+// anyone who opens the app at least once a month stays logged in. Demo
+// tokens are a fixed 12h and never renewed.
+const TOKEN_LIFETIME = '30d';
+export const TOKEN_REFRESH_AFTER_SECONDS = 24 * 60 * 60;
+
+export const signToken = (user, expiresIn = TOKEN_LIFETIME) => jwt.sign(
     {
         id: user.id,
         username: user.username,
@@ -33,7 +40,7 @@ export const login = (req, res) => {
 
 /**
  * Current user info. Re-read from the DB so permission changes made in the
- * admin panel are reflected without waiting for the 7d token to expire.
+ * admin panel are reflected without waiting for a new token.
  */
 export const me = (req, res) => {
     if (req.user.role === 'demo') {
