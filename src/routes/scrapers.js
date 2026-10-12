@@ -3,6 +3,7 @@ import fs from 'fs-extra';
 import path from 'path';
 import { scraperFactory } from '../scrapers/index.js';
 import { CONFIG } from '../config.js';
+import { fetchPublicImage, ProxyRefused } from '../scrapers/util/safe-image-fetch.js';
 
 const router = express.Router();
 
@@ -179,27 +180,20 @@ router.get('/list', (req, res) => {
  * @desc Proxy external cover images to bypass hotlink protection
  */
 router.get('/proxy-cover', async (req, res) => {
+  // Unauthenticated (used from <img> tags), so it only ever fetches images
+  // from public addresses - never the server's LAN or localhost.
   try {
     const imageUrl = req.query.url;
-    if (!imageUrl) return res.status(400).send('Missing url');
-    
-    const response = await fetch(imageUrl, {
-      headers: {
-        'Referer': new URL(imageUrl).origin + '/',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-      }
-    });
-    
-    if (!response.ok) return res.status(response.status).send('Failed to fetch image');
-    
-    const contentType = response.headers.get('content-type') || 'image/jpeg';
+    if (typeof imageUrl !== 'string' || !imageUrl) return res.status(400).send('Missing url');
+
+    const { contentType, body } = await fetchPublicImage(imageUrl);
     res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'public, max-age=86400');
-    
-    const buffer = await response.arrayBuffer();
-    res.send(Buffer.from(buffer));
+    res.send(body);
   } catch (e) {
-    res.status(500).send('Proxy error');
+    if (e instanceof ProxyRefused) return res.status(e.status).send(e.message);
+    res.status(502).send('Proxy error');
   }
 });
 

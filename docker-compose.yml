@@ -5,31 +5,28 @@ services:
     restart: unless-stopped
     depends_on:
       - flaresolverr
-    # Injects extra vars (e.g. ANILIST_CLIENT_ID/SECRET) from .env into the
-    # container. The environment: block below still wins on any conflict.
+    # Copy .env.example to .env and fill it in. The environment: block below
+    # still wins on any conflict.
     env_file:
       - .env
     ports:
-      - "3456:3000"
+      - "${HOST_PORT:-3000}:3000"
     environment:
       - PORT=3000
       - NODE_ENV=production
-      - ADMIN_USERNAME=admin
-      - ADMIN_PASSWORD=1234
-      - JWT_SECRET=change_this_to_a_long_random_string_12345
       - DATA_DIR=/app/data
       - DOWNLOADS_DIR=/app/downloads
       - CHROME_EXECUTABLE_PATH=/usr/bin/chromium
       - FLARESOLVERR_URL=http://flaresolverr:8191/v1
     volumes:
-      # Database and covers
-      - /mnt/ApsonaterCloud/ApsonaterWinshare/Apps/manga/data:/app/data
-      # Downloads/media
-      - /mnt/ApsonaterCloud/ApsonaterWinshare/Apps/manga/media/downloads:/app/downloads
+      # Database, covers and the generated JWT secret
+      - ./data:/app/data
+      # Downloaded chapters
+      - ./downloads:/app/downloads
       # Torrent imports (Settings > Torrents): qBittorrent's download folder,
       # read-only. In the app, map the path qBittorrent reports for it (the
       # Test button shows its default save path) to /app/torrents.
-      - /mnt/ApsonaterCloud/ApsonaterWinshare/Jellyfin/Down:/app/torrents:ro
+      - ./torrents:/app/torrents:ro
 
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:latest
@@ -37,6 +34,4 @@ services:
     restart: unless-stopped
     environment:
       - LOG_LEVEL=info
-      - TZ=Europe/Brussels
-    ports:
-      - "8191:8191"
+      - TZ=${TZ:-UTC}

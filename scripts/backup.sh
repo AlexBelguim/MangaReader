@@ -1,12 +1,14 @@
 #!/bin/bash
-# Backup local manga data to SMB network share
+# Backup manga data to another folder (e.g. a network share)
 # Safe for SQLite WAL mode - backs up to temp file first, then copies to SMB
 
-SOURCE_DIR="/home/alexw/MangaReader/manga-reader/Data"
-BACKUP_DIR="/mnt/smb/Apps/manga/data/backup"
+# Set these in the environment (or a cron line), e.g.
+#   SOURCE_DIR=/srv/manga/data BACKUP_DIR=/mnt/share/manga-backup ./backup.sh
+SOURCE_DIR="${SOURCE_DIR:?set SOURCE_DIR to the app data folder}"
+BACKUP_DIR="${BACKUP_DIR:?set BACKUP_DIR to the backup destination}"
 DB_FILE="$SOURCE_DIR/manga.db"
 TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
-LOG_FILE="/home/alexw/MangaReader/manga-reader/backup.log"
+LOG_FILE="${LOG_FILE:-$BACKUP_DIR/backup.log}"
 TEMP_DIR="/tmp/manga-backup"
 
 # Ensure directories exist

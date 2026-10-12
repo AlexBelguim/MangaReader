@@ -21,9 +21,23 @@ A powerful, self-hosted Manga Scraper and Reader. Built with a Node.js/Express b
 The easiest way to run the app 24/7 is using Docker Compose.
 
 ```bash
-docker-compose up -d
+cp .env.example .env   # set ADMIN_PASSWORD; the rest is optional
+docker compose up -d
 ```
-The app will be available at `http://localhost:3000`. Your data and downloads will be saved in the `./data` and `./downloads` folders.
+The app will be available at `http://localhost:3000` (change `HOST_PORT` in `.env`). Your data and downloads are saved in the `./data` and `./downloads` folders, and `./torrents` is mounted read-only for torrent imports.
+
+To point the folders somewhere else (a NAS share, another disk), put your own mounts in a `docker-compose.override.yml` next to it; docker compose merges it in automatically and it is git-ignored:
+
+```yaml
+services:
+  manga-reader:
+    volumes:
+      - /srv/manga/data:/app/data
+      - /srv/manga/downloads:/app/downloads
+      - /srv/torrents/complete:/app/torrents:ro
+```
+
+Login tokens are signed with `JWT_SECRET`; if you leave it empty the app generates a random one on first start and keeps it in `data/jwt-secret`.
 
 ### Option 2: Local Install (Bare Metal)
 
@@ -103,11 +117,10 @@ Scrapers are highly modular. To add a new site:
 
 ## 🧪 Testing
 
-We have moved all the loose debug and test scripts into the `testfiles/` directory. If you are developing a new scraper or debugging an issue, check there for helpful standalone scripts:
+There is no automated test suite yet. `testfiles/mock-arr-server.mjs` emulates Prowlarr and qBittorrent so the torrent flow can be tried without real services:
 
 ```bash
-node testfiles/test-scrapers.js
-node testfiles/test-download.js
+MOCK_PORT=18191 SAVE_PATH=/tmp/torrents SOURCE_IMAGES=/path/to/a/chapter/folder node testfiles/mock-arr-server.mjs
 ```
 
 ## 🤖 About the Code (AI Acknowledgment)

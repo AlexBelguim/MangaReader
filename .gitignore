@@ -3,3 +3,21 @@ data/
 downloads/
 .env
 .claude/
+
+# Personal data and server-specific config - never commit
+*.db
+*.db-wal
+*.db-shm
+*.zip
+logs/
+videos/
+docker-compose.override.yml
+.env.*
+!.env.example
+*copy.json
+
+# Old code and local debug scripts
+pisrc/
+testfiles/*
+!testfiles/mock-arr-server.mjs
+todo.md

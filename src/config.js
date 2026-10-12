@@ -2,6 +2,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import fs from 'fs-extra';
+import crypto from 'crypto';
 
 dotenv.config();
 
@@ -23,7 +24,7 @@ export const CONFIG = {
   auth: {
     username: process.env.ADMIN_USERNAME || 'admin',
     password: process.env.ADMIN_PASSWORD, // Warning if missing handled in auth middleware
-    jwtSecret: process.env.JWT_SECRET || 'dev-secret-do-not-use-in-prod'
+    jwtSecret: null // set below, once dataDir exists
   },
 
   // Data storage paths
@@ -82,3 +83,31 @@ export const CONFIG = {
 // Ensure directories exist
 fs.ensureDirSync(CONFIG.dataDir);
 fs.ensureDirSync(CONFIG.downloadsDir);
+
+// Values that have been published as examples. A token signed with any of
+// them could be forged by anyone, so they count as "not set".
+const PUBLIC_JWT_SECRETS = new Set([
+  'dev-secret-do-not-use-in-prod',
+  'change_this_to_a_long_random_string_12345',
+  'change_me'
+]);
+
+// JWT_SECRET from the environment, or else a random one generated on first
+// start and kept in DATA_DIR so logins survive restarts.
+function resolveJwtSecret() {
+  const fromEnv = process.env.JWT_SECRET;
+  if (fromEnv && !PUBLIC_JWT_SECRETS.has(fromEnv)) return fromEnv;
+  if (fromEnv) console.warn('[Config] JWT_SECRET is a published example value; ignoring it and using the generated secret in DATA_DIR');
+
+  const file = path.join(CONFIG.dataDir, 'jwt-secret');
+  try {
+    const saved = fs.readFileSync(file, 'utf8').trim();
+    if (saved.length >= 32) return saved;
+  } catch (e) { /* first start */ }
+  const secret = crypto.randomBytes(48).toString('base64url');
+  fs.writeFileSync(file, secret + '\n', { mode: 0o600 });
+  console.log(`[Config] Generated a JWT secret in ${file}`);
+  return secret;
+}
+
+CONFIG.auth.jwtSecret = resolveJwtSecret();
