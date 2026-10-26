@@ -191,7 +191,12 @@ class Downloader {
     return versions;
   }
 
-  async downloadImage(url, filePath, customHeaders = null, redirectsLeft = 5) {
+  // `customHeaders` override the defaults; a header set to null is not sent
+  // at all (an image host may refuse requests that carry any Referer).
+  // On a 403 the request is tried once more without the Referer, since
+  // hotlink protection is the usual reason an image that loads in the
+  // browser is refused here.
+  async downloadImage(url, filePath, customHeaders = null, redirectsLeft = 5, retriedWithoutReferer = false) {
     if (url.startsWith('data:')) {
       const match = url.match(/^data:([^;]+);base64,(.+)$/);
       if (!match) {
@@ -216,7 +221,10 @@ class Downloader {
         'Accept': 'image/webp,image/apng,image/*,*/*;q=0.8'
       };
 
-      const headers = customHeaders ? { ...defaultHeaders, ...customHeaders } : defaultHeaders;
+      const headers = customHeaders ? { ...defaultHeaders, ...customHeaders } : { ...defaultHeaders };
+      for (const name of Object.keys(headers)) {
+        if (headers[name] === null || headers[name] === undefined || headers[name] === '') delete headers[name];
+      }
 
       const request = protocol.get(fullUrl, { headers }, (response) => {
         // Handle redirects
@@ -245,13 +253,23 @@ class Downloader {
               delete nextHeaders.Cookie;
             }
           }
-          this.downloadImage(next.href, filePath, nextHeaders, redirectsLeft - 1)
+          response.resume();
+          this.downloadImage(next.href, filePath, nextHeaders, redirectsLeft - 1, retriedWithoutReferer)
+            .then(resolve)
+            .catch(reject);
+          return;
+        }
+
+        if (response.statusCode === 403 && headers.Referer && !retriedWithoutReferer) {
+          response.resume();
+          this.downloadImage(url, filePath, { ...(customHeaders || {}), Referer: null }, redirectsLeft, true)
             .then(resolve)
             .catch(reject);
           return;
         }
 
         if (response.statusCode !== 200) {
+          response.resume();
           reject(new Error(`Failed to download: ${response.statusCode}`));
           return;
         }
@@ -341,9 +359,11 @@ class Downloader {
       try {
         // Image CDNs behind Cloudflare drop requests now and then; one bad
         // response should not cost the page. Three attempts with a short
-        // backoff, no retry on a definite 404.
+        // backoff, no retry on a definite 404. A scraper whose image hosts
+        // refuse a second fetch passes the bytes its browser received.
         let attempt = 0;
-        for (;;) {
+        if (image.data) await fs.writeFile(rawFilePath, image.data);
+        while (!image.data) {
           try {
             await this.downloadImage(image.url, rawFilePath, image.headers || null);
             break;

@@ -556,6 +556,20 @@ export class ComixScraper extends BaseScraper {
       window.__cleanToDataURL = HTMLCanvasElement.prototype.toDataURL;
     });
 
+    // The pages come from rotating image hosts behind Cloudflare that answer
+    // anything but this browser with a 403, so fetching them again from Node
+    // fails. Keep the bytes the reader already received (keyed by the URL
+    // the <img> asked for) and hand them to the downloader instead.
+    const loadedImages = new Map(); // url -> Promise<Buffer | null>
+    this.page.on('response', (response) => {
+      const request = response.request();
+      if (request.resourceType() !== 'image' || response.status() !== 200) return;
+      const body = response.buffer().catch(() => null);
+      loadedImages.set(response.url(), body);
+      const first = request.redirectChain()[0];
+      if (first) loadedImages.set(first.url(), body);
+    });
+
     let session = null;
     let userAgent = '';
     try {
@@ -631,7 +645,10 @@ export class ComixScraper extends BaseScraper {
       // Extract headers for authenticated downloads - the same cookies and
       // identity the page used, so image requests look like the same browser.
       // Cookies only go to comix.to hosts, as a browser would do; an image
-      // host elsewhere never sees them.
+      // host elsewhere never sees them. The pages themselves sit on a
+      // separate image host (behind Cloudflare) that answers 403 to any
+      // request carrying a comix.to Referer; the reader loads them with no
+      // referrer, so neither do we (null = header not sent).
       const cookies = await this.page.cookies();
       const cookieString = cookies.map(c => `${c.name}=${c.value}`).join('; ');
       const ua = userAgent || DEFAULT_UA;
@@ -639,11 +656,18 @@ export class ComixScraper extends BaseScraper {
         try { return cookieDomainMatchesSite(new URL(imgUrl).hostname, SITE); } catch (e) { return false; }
       };
 
-      return images.map(img => {
-        const headers = { 'Referer': chapterUrl, 'User-Agent': ua };
-        if (cookieString && isSiteHost(img.url)) headers['Cookie'] = cookieString;
-        return { ...img, headers };
-      });
+      // Awaited here: the bodies can only be read while the page is open.
+      const withData = await Promise.all(images.map(async img => {
+        const sameSite = isSiteHost(img.url);
+        const headers = { 'Referer': sameSite ? chapterUrl : null, 'User-Agent': ua };
+        if (cookieString && sameSite) headers['Cookie'] = cookieString;
+        const data = img.url.startsWith('data:') ? null : await loadedImages.get(img.url);
+        return data ? { ...img, headers, data } : { ...img, headers };
+      }));
+      const fromBrowser = withData.filter(img => img.data).length;
+      const remote = withData.filter(img => !img.url.startsWith('data:')).length;
+      if (remote > 0) console.log(`  Kept ${fromBrowser}/${remote} page images from the browser`);
+      return withData;
 
     } finally {
       await this.closePage();
