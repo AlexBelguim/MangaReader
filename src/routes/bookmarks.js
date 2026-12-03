@@ -23,6 +23,7 @@ import { favoritesDb } from '../db/favorites.js';
 import { trophyDb } from '../db/trophies.js';
 import { scraperFactory } from '../scrapers/index.js';
 import { anilistService } from '../services/anilistService.js';
+import { plainFileName } from '../safePath.js';
 
 const router = express.Router();
 
@@ -1024,7 +1025,8 @@ router.get('/:id/covers/:filename', async (req, res) => {
 
         let coverDir;
 
-        const reqFilename = decodeURIComponent(req.params.filename);
+        const reqFilename = plainFileName(req.params.filename);
+        if (!reqFilename) return res.status(403).json({ error: 'Invalid filename' });
         if (bookmark.local_cover && bookmark.local_cover.endsWith(reqFilename)) {
             let relPath = bookmark.local_cover;
             if (relPath.startsWith('/downloads/')) {

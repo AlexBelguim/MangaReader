@@ -12,6 +12,7 @@ import { downloader } from '../downloader.js';
 import { favoritesDb } from '../db/favorites.js';
 import { trophyDb } from '../db/trophies.js';
 import { CONFIG } from '../config.js';
+import { plainFileName, isInside } from '../safePath.js';
 
 const router = express.Router();
 
@@ -48,7 +49,9 @@ router.get('/:id/chapters/:chapterNumber/images', async (req, res) => {
 // Serve a specific chapter image
 router.get('/:id/chapters/:chapterNumber/images/:filename', async (req, res) => {
     try {
-        const { id, chapterNumber, filename } = req.params;
+        const { id, chapterNumber } = req.params;
+        const filename = plainFileName(req.params.filename, { decode: false });
+        if (!filename) return res.status(403).send('Forbidden');
         const bookmark = await bookmarkDb.getById(id, ownerId(req));
         if (!bookmark) return res.status(404).send('Not Found');
 
@@ -57,7 +60,7 @@ router.get('/:id/chapters/:chapterNumber/images/:filename', async (req, res) => 
         if (!validVersion) return res.status(404).send('Not Found');
 
         const filePath = path.join(validVersion.path, filename);
-        if (!filePath.startsWith(validVersion.path)) return res.status(403).send('Forbidden');
+        if (!isInside(validVersion.path, filePath)) return res.status(403).send('Forbidden');
 
         if (await fs.pathExists(filePath)) {
             res.sendFile(filePath);

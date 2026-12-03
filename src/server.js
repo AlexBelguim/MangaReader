@@ -48,6 +48,7 @@ import { setIO } from './services/socketService.js';
 import { login, me, demoLogin } from './controllers/auth_controller.js';
 import { runMigrations } from './db/migrations.js';
 import { usersDb } from './db/users.js';
+import { plainFileName, isInside } from './safePath.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -82,8 +83,9 @@ app.get('/api/proxy-image', async (req, res) => {
     const resolvedPath = path.resolve(decodedPath);
     const resolvedDownloadsDir = path.resolve(CONFIG.downloadsDir);
 
-    // Security check - ensure path is within downloads dir
-    if (!resolvedPath.startsWith(resolvedDownloadsDir)) {
+    // Security check - ensure path is within downloads dir (a folder beside
+    // it whose name starts the same, such as "downloads-old", is not)
+    if (!isInside(resolvedDownloadsDir, resolvedPath)) {
       return res.status(403).send('Access denied');
     }
 
@@ -118,7 +120,10 @@ app.get('/api/public/covers/:id/:filename', async (req, res) => {
     if (!bookmark) return res.status(404).send('Not found');
 
     let filePath;
-    const reqFilename = decodeURIComponent(req.params.filename);
+    // One plain file name only: this route needs no login, and anything with
+    // a slash or ".." in it would be joined onto the cover folder below.
+    const reqFilename = plainFileName(req.params.filename);
+    if (!reqFilename) return res.status(403).send('Invalid filename');
 
     // If localCover is saved, try to use it directly
     if (bookmark.local_cover && bookmark.local_cover.endsWith(reqFilename)) {
@@ -171,11 +176,10 @@ app.get('/api/public/covers/:id/:filename', async (req, res) => {
 // Public Chapter Image Route (For Cover Selector)
 app.get('/api/public/chapter-images/:id/:chapter/:filename', async (req, res) => {
   try {
-    const { id, chapter, filename } = req.params;
-    const safeFilename = path.basename(filename);
-    if (safeFilename !== filename || filename.includes('..')) {
-      return res.status(403).send('Invalid filename');
-    }
+    const { id, chapter } = req.params;
+    // Checked after decoding: "%2e%2e%2f" passes a check done before it.
+    const filename = plainFileName(req.params.filename);
+    if (!filename) return res.status(403).send('Invalid filename');
 
     const bookmark = await bookmarkDb.getById(id);
     if (!bookmark) return res.status(404).send('Not Found');
@@ -185,8 +189,7 @@ app.get('/api/public/chapter-images/:id/:chapter/:filename', async (req, res) =>
 
     if (!validVersion) return res.status(404).send('Not Found');
 
-    const decodedFilename = decodeURIComponent(filename);
-    const filePath = path.join(validVersion.path, decodedFilename);
+    const filePath = path.join(validVersion.path, filename);
 
     if (await fs.pathExists(filePath)) {
       res.sendFile(filePath);
