@@ -5,12 +5,17 @@
 import express from 'express';
 import { usersDb } from '../database.js';
 import { requireAdmin } from '../middleware/auth.js';
+import { HOME_LOGIN } from '../middleware/homeLogin.js';
 import { logger } from '../logger.js';
 
 const router = express.Router();
 
 // Everything in here is admin-only
 router.use(requireAdmin);
+
+// With Home's login (middleware/homeLogin.js) people are added, removed and given their level on Home, under
+// People: the list here is only to look at.
+router.use((req, res, next) => (HOME_LOGIN && req.method !== 'GET' ? res.status(410).json({ error: 'People and their rights are set on Home now, under People.' }) : next()));
 
 // List users (never includes password hashes)
 router.get('/', (req, res) => {

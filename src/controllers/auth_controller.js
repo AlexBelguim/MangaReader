@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import { CONFIG } from '../config.js';
 import { logger } from '../logger.js';
 import { usersDb } from '../db/users.js';
+import { HOME_LOGIN } from '../middleware/homeLogin.js';
 
 // A login lasts 30 days and slides: once a token is a day old, the next API
 // request gets a fresh one back (guardPermissions, X-Refreshed-Token), so
@@ -23,6 +24,7 @@ export const signToken = (user, expiresIn = TOKEN_LIFETIME) => jwt.sign(
 );
 
 export const login = (req, res) => {
+    if (HOME_LOGIN) return res.status(410).json({ error: 'Sign in on Home.' });
     const { username, password } = req.body || {};
     if (!username || !password) {
         return res.status(400).json({ error: 'Username and password are required' });
@@ -56,7 +58,9 @@ export const me = (req, res) => {
             username: row.username,
             role: row.role || 'user',
             canDownload: !!row.can_download,
-            canEdit: !!row.can_edit
+            canEdit: !!row.can_edit,
+            // signing in (and out) is Home's: the page goes there instead of to its own login
+            homeLogin: HOME_LOGIN
         }
     });
 };

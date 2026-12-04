@@ -3,12 +3,22 @@ import { CONFIG } from '../config.js';
 import { logger } from '../logger.js';
 import { usersDb } from '../db/users.js';
 import { signToken, TOKEN_REFRESH_AFTER_SECONDS } from '../controllers/auth_controller.js';
+import { HOME_LOGIN, accountOf } from './homeLogin.js';
 
 export const auth = (req, res, next) => {
     // Allow public access to certain routes if needed (e.g., covers)
     // But generally API should be protected
     if (req.method === 'OPTIONS') return next();
-    
+
+    // Where the app is hosted, people sign in on Home (middleware/homeLogin.js): whoever Home says this is, as
+    // the account they have here. Nothing under /api is open then, the two routes below included.
+    if (HOME_LOGIN) {
+        const user = accountOf(req.who);
+        if (!user) return res.status(401).json({ error: 'Authentication required' });
+        req.user = user;
+        return next();
+    }
+
     // Allow image proxying without auth since it's used in img tags
     if (req.path === '/scrapers/proxy-cover') return next();
 
@@ -92,7 +102,7 @@ export const guardPermissions = (req, res, next) => {
     // Sliding session. Set before the permission checks below so even a 403
     // carries it; the frontend api layer swaps it in. Demo tokens returned
     // above and keep their fixed lifetime.
-    if (Date.now() / 1000 - (req.user.iat || 0) > TOKEN_REFRESH_AFTER_SECONDS) {
+    if (!HOME_LOGIN && Date.now() / 1000 - (req.user.iat || 0) > TOKEN_REFRESH_AFTER_SECONDS) {
         res.setHeader('X-Refreshed-Token', signToken({ ...req.user, username: row.username }));
     }
 

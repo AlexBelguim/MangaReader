@@ -11,9 +11,15 @@ services:
       - .env
     ports:
       - "${HOST_PORT:-3000}:3000"
+    # Home's login (src/middleware/homeLogin.js): people sign in on Home, which runs on this machine's own
+    # network on port 4800. From inside this container that is the host. Somewhere else: HOME_AUTH in .env;
+    # the app's own accounts instead: HOME_LOGIN=0.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       - PORT=3000
       - NODE_ENV=production
+      - HOME_AUTH=${HOME_AUTH:-http://host.docker.internal:4800}
       - DATA_DIR=/app/data
       - DOWNLOADS_DIR=/app/downloads
       - CHROME_EXECUTABLE_PATH=/usr/bin/chromium

@@ -41,11 +41,12 @@ import * as torrentService from './services/torrentService.js';
 
 import { queue } from './queue.js';
 import { auth, guardPermissions } from './middleware/auth.js';
+import { HOME_LOGIN, homeLogin, accountOfHandshake } from './middleware/homeLogin.js';
 import { isChallenged, challengeEvents } from './scrapers/util/challenge.js';
 import { registerGatedSites, siteForJob, isSiteOpen, waitForSite, closedBecause } from './scrapers/util/site-gate.js';
 import { attachAssistNamespace } from './services/assistedChallenge.js';
 import { setIO } from './services/socketService.js';
-import { login, me, demoLogin } from './controllers/auth_controller.js';
+import { login, me } from './controllers/auth_controller.js';
 import { runMigrations } from './db/migrations.js';
 import { usersDb } from './db/users.js';
 import { plainFileName, isInside } from './safePath.js';
@@ -58,18 +59,20 @@ const app = express();
 // (needed to rebuild the correct https:// AniList OAuth redirect URI).
 app.set('trust proxy', 1);
 const httpServer = createServer(app);
-const io = new SocketServer(httpServer, {
-  cors: {
-    origin: '*',
-    methods: ['GET', 'POST']
-  }
-});
+// With Home's login a socket is for someone signed in who has the app, from the app's own pages; without it (a dev
+// machine, the Vite server on another port) any origin, as before.
+const io = new SocketServer(httpServer, HOME_LOGIN
+  ? { allowRequest: (req, done) => accountOfHandshake(req).then((user) => done(null, !!user), () => done(null, false)) }
+  : { cors: { origin: '*', methods: ['GET', 'POST'] } });
 
 const port = CONFIG.port || 3000;
 
 // Middleware
 app.use(express.json());
 app.use(requestLogger);
+// Home's login (middleware/homeLogin.js), before anything is served: the image routes and folders below are
+// only "public" on a dev machine without it
+app.use(homeLogin);
 
 // ==================== PUBLIC ROUTES (before auth) ====================
 
@@ -346,7 +349,6 @@ queue.registerProcessor('scrape', async (jobData, jobId) => {
 
 // Public auth endpoints
 app.post('/api/auth/login', login);
-app.post('/api/auth/demo', demoLogin);
 
 // Protected routes middleware
 app.use('/api', auth);

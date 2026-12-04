@@ -21,11 +21,10 @@ class App {
     async init() {
         console.log('[App] Initializing...');
 
-        // Check authentication
-        if (!api.isAuthenticated()) {
-            window.location.href = '/login.html';
-            return;
-        }
+        // Who this is comes from the server: a token of the app's own (a dev
+        // machine), or Home's cookie where the app is hosted, which the page
+        // can't see. Without either the answer is 401, and api.request goes to
+        // the right login.
 
         // Load the current user (role + permissions) for role-aware UI.
         // Only a 401 (token invalid/expired, account deleted) ends the
@@ -39,7 +38,7 @@ class App {
         } catch (e) {
             if (e.status === 401) return;
             console.warn('[App] Could not load the current user, using the token until the server answers:', e.message);
-            setSessionUser(api.tokenUser());
+            setSessionUser(api.tokenUser() || api.lastUser());
             this.retryLoadUser();
         }
 

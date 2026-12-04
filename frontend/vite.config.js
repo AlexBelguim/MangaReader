@@ -92,8 +92,7 @@ export default defineConfig({
         rollupOptions: {
             input: {
                 main: './index.html',
-                login: './login.html',
-                demo: './demo.html'
+                login: './login.html'
             }
         }
     },

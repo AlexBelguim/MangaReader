@@ -19,8 +19,7 @@ const CACHE_NAME = 'manga-reader-v4-unhashed-fix';
 const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
-  '/login.html',
-  '/demo.html'
+  '/login.html'
 ];
 
 // ==================== INSTALL ====================
@@ -67,6 +66,9 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
+
+  // Home's login (the way there and back, signing out): the server's, never from a cache
+  if (url.pathname.startsWith('/_home/')) return;
 
   // API requests: network-first with cache fallback
   if (url.pathname.startsWith('/api/')) {

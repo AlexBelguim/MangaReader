@@ -28,6 +28,7 @@
  * leaves.
  */
 
+import { HOME_LOGIN, accountOfHandshake } from '../middleware/homeLogin.js';
 import jwt from 'jsonwebtoken';
 import { CONFIG } from '../config.js';
 import { usersDb } from '../db/users.js';
@@ -266,8 +267,16 @@ export function attachAssistNamespace(io, scraperFactory) {
 
   // Admins only. The token is the same JWT the REST API takes; the role is
   // re-read from the database so a demoted admin is refused at once.
-  nsp.use((socket, next) => {
+  nsp.use(async (socket, next) => {
     try {
+      if (HOME_LOGIN) {
+        // whoever Home says this browser is (middleware/homeLogin.js)
+        const user = await accountOfHandshake(socket.request);
+        if (!user) return next(new Error('Authentication required'));
+        if (user.role !== 'admin') return next(new Error('Admin access required'));
+        socket.data.user = { id: user.id, username: user.username, role: user.role };
+        return next();
+      }
       const token = socket.handshake.auth?.token;
       if (!token) return next(new Error('Authentication required'));
       const decoded = jwt.verify(token, CONFIG.auth.jwtSecret);

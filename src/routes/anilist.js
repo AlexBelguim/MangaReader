@@ -13,6 +13,7 @@ import { CONFIG } from '../config.js';
 import { logger } from '../logger.js';
 import { anilistDb } from '../db/anilist.js';
 import { anilistService } from '../services/anilistService.js';
+import { signToken } from '../controllers/auth_controller.js';
 import { bookmarkDb } from '../database.js';
 
 const router = express.Router();
@@ -37,12 +38,11 @@ router.get('/status', (req, res) => {
     });
 });
 
-// Build the AniList authorize URL; state carries the user's JWT so the
-// callback (which arrives without an Authorization header) knows who it is.
+// Build the AniList authorize URL; state says who asked, signed and good for a quarter of an hour, so the
+// callback knows who it is for. (It used to be the person's own 30-day sign-in, which then went to AniList.)
 router.get('/auth', (req, res) => {
     if (!anilistService.isConfigured()) return notConfigured(res);
-    const token = req.headers.authorization.split(' ')[1];
-    res.json({ url: anilistService.getAuthUrl(token) });
+    res.json({ url: anilistService.getAuthUrl(signToken(req.user, '15m')) });
 });
 
 // OAuth callback — whitelisted in middleware/auth.js (no Bearer header on the

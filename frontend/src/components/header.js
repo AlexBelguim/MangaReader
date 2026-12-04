@@ -123,7 +123,11 @@ export function setupHeaderListeners() {
 
   const handleLogout = () => {
     localStorage.removeItem('manga_auth_token');
-    window.location.href = '/login.html';
+    // signed in on Home: that is where a sign-out happens, for every app at once
+    let onHome = false;
+    try { onHome = !!JSON.parse(localStorage.getItem('manga_user') || 'null')?.homeLogin; } catch { /* not kept */ }
+    localStorage.removeItem('manga_user');
+    window.location.href = onHome ? '/_home/logout' : '/login.html';
   };
 
   if (logoutBtn) logoutBtn.addEventListener('click', handleLogout);

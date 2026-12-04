@@ -22,12 +22,10 @@ export default {
                     <h1>Admin</h1>
                     <nav class="admin-tabs">
                         <button class="admin-tab active" data-section="users">Users</button>
-                        <button class="admin-tab" data-section="demo">Demo Content</button>
                         <button class="admin-tab" data-section="database">Database</button>
                     </nav>
                 </header>
                 <section id="admin-section-users" class="admin-section"></section>
-                <section id="admin-section-demo" class="admin-section" style="display:none"></section>
                 <section id="admin-section-database" class="admin-section" style="display:none">
                     <div class="admin-layout">
                         <aside class="admin-sidebar" id="admin-sidebar">
@@ -50,7 +48,7 @@ export default {
             });
         });
 
-        await Promise.all([loadUsers(), loadDemoContent(), loadTables()]);
+        await Promise.all([loadUsers(), loadTables()]);
     }
 };
 
@@ -60,6 +58,24 @@ async function loadUsers() {
     const section = document.getElementById('admin-section-users');
     try {
         const users = await api.listUsers();
+
+        // Signed in through Home: people are added, removed and given their level
+        // there (People), so this is only the list of who has been here.
+        if (session.user?.homeLogin) {
+            const level = (u) => (u.role === 'admin' ? 'admin' : u.canEdit ? 'edit' : u.canDownload ? 'download' : 'read');
+            section.innerHTML = `
+                <h2>Users</h2>
+                <p class="text-muted">People are added and removed on Home, under People, and get their level there: read, download, edit or admin.</p>
+                <div class="table-responsive">
+                    <table class="data-table admin-users-table">
+                        <thead><tr><th>Name</th><th>Level</th></tr></thead>
+                        <tbody>
+                            ${users.map(u => `<tr><td>${escapeHtml(u.username)}${u.id === session.user?.id ? ' <span class="badge">you</span>' : ''}</td><td>${level(u)}</td></tr>`).join('')}
+                        </tbody>
+                    </table>
+                </div>`;
+            return;
+        }
 
         section.innerHTML = `
             <h2>Users</h2>

@@ -10,6 +10,10 @@ import { actionHistoryService, ActionTypes, EntityTypes } from '../services/Acti
 
 const router = express.Router();
 
+// The admin pages are an admin's: the table viewer shows every row of every table (other people's too), and the
+// action history can undo anyone's changes. (They were open to every signed-in account before.)
+router.use(requireAdmin);
+
 // ==================== DATABASE VIEWER ENDPOINTS ====================
 
 /**

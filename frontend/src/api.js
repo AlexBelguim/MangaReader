@@ -4,6 +4,7 @@
  */
 
 const TOKEN_KEY = 'manga_auth_token';
+const USER_KEY = 'manga_user';
 
 /**
  * An Error that carries the HTTP status, so callers can tell "the session is
@@ -36,9 +37,17 @@ class ApiClient {
         // What to do when the server says 401. Default: drop the token and go
         // to the login page. The demo page overrides this to silently re-fetch
         // a demo token instead.
-        this.onUnauthorized = () => {
+        // Where the app is hosted, signing in is Home's (the home's one login): the
+        // server's 401 then says where (`login`), and /_home/login goes there and
+        // comes back to this page.
+        this.onUnauthorized = (answer) => {
             this.clearToken();
-            window.location.href = '/login.html';
+            if (answer?.login) {
+                const here = window.location.pathname + window.location.search + window.location.hash;
+                window.location.href = `/_home/login?to=${encodeURIComponent(here)}`;
+            } else {
+                window.location.href = '/login.html';
+            }
         };
     }
 
@@ -133,7 +142,7 @@ class ApiClient {
             // deleted session" (anything else is 403/5xx), so this is the one
             // status that logs out.
             if (response.status === 401) {
-                this.onUnauthorized();
+                this.onUnauthorized(await response.clone().json().catch(() => null));
                 throw httpError('Authentication required', 401);
             }
 
@@ -242,9 +251,20 @@ class ApiClient {
         window.location.href = '/login.html';
     }
 
-    /** Current user info (role + permission flags). */
-    me() {
-        return this.get('/auth/me');
+    /**
+     * Current user info (role + permission flags). Kept in the browser too, as
+     * the stand-in while the server can't be reached when there is no token to
+     * read it from (signed in through Home).
+     */
+    async me() {
+        const answer = await this.get('/auth/me');
+        try { localStorage.setItem(USER_KEY, JSON.stringify(answer.user)); } catch { /* private mode: no stand-in */ }
+        return answer;
+    }
+
+    /** The user as the server last described them, or null. */
+    lastUser() {
+        try { return JSON.parse(localStorage.getItem(USER_KEY) || 'null'); } catch { return null; }
     }
 
     /**
