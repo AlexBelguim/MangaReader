@@ -1,7 +1,7 @@
 /**
  * Saved site sessions.
  *
- * When a site (comix.to) stops serving pages to automated browsers and shows
+ * When a site (comix.li) stops serving pages to automated browsers and shows
  * a human-verification puzzle instead, the user completes it in their own
  * browser. The site then trusts THAT browser: a cookie it set, presented by
  * the same identity (user agent). Nothing in this app can read another

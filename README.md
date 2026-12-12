@@ -12,7 +12,7 @@ A powerful, self-hosted Manga Scraper and Reader. Built with a Node.js/Express b
 - 🐳 **Docker Support** - Easily deployable to a home server, NAS, or Seedbox.
 - 🔌 **Modular Scrapers** - Easily write and plug in new scrapers for different manga sites.
 - 🧩 **Combine chapters** - A scanlation's 12.1 / 12.2 / 12.3 can be folded into one chapter 12 with its own name (Combine on the manga page); the parts move to the Hidden filter and a combined chapter can be split again.
-- 🌐 **Supported sites** - comix.to, mangahere.cc, weebcentral.com, nhentai.net and chained-soldier.live. The Scrapers page can search across them and browse the catalogs of mangahere, weebcentral and nhentai with each site's own sort options.
+- 🌐 **Supported sites** - comix.li, mangahere.cc, weebcentral.com, nhentai.net and chained-soldier.live. The Scrapers page can search across them and browse the catalogs of mangahere, weebcentral and nhentai with each site's own sort options.
 
 ## 🚀 Getting Started
 
@@ -87,7 +87,7 @@ Related library tools:
 
 ## 🛂 Sites that ask for a human check
 
-comix.to sometimes stops serving automated browsers and shows a "verify you're human" puzzle instead (`/@waf/challenge`, a rotate-the-picture check that hands out a `waf_pass` cookie good for about a day). The app cannot solve it, but it can put a person in front of it and keep everything else waiting in the meantime:
+comix.li sometimes stops serving automated browsers and shows a "verify you're human" puzzle instead (`/@waf/challenge`, a rotate-the-picture check that hands out a `waf_pass` cookie good for about a day). The app cannot solve it, but it can put a person in front of it and keep everything else waiting in the meantime:
 
 1. The scraper notices the puzzle and **closes the site's gate**: every download and update check for that site waits in the queue (the task shows *Waiting for site* and why), while work for other sites keeps running. Nothing hammers the site meanwhile. A banner appears on every page, one per blocked site.
 2. **Solve it here** (admin only, the banner, a waiting task card, or the Scrapers page): the server opens the site in the scraper's own headless browser and streams that page into a dialog in the app. Drag, click and type in the picture as if it were local. When the site accepts the check, the server keeps the cookies and browser identity as the site's session, opens the gate, and everything that was waiting resumes where it stopped. Because the check is passed by the very browser, identity and network address the scrapers use, the cookies fit by construction.

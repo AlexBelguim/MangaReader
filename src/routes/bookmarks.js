@@ -22,6 +22,7 @@ import { queue } from '../queue.js';
 import { favoritesDb } from '../db/favorites.js';
 import { trophyDb } from '../db/trophies.js';
 import { scraperFactory } from '../scrapers/index.js';
+import { normalizeComixUrl } from '../scrapers/sites/comix.js';
 import { anilistService } from '../services/anilistService.js';
 import { plainFileName } from '../safePath.js';
 
@@ -410,14 +411,16 @@ router.delete('/:id', async (req, res) => {
 // Migrate source - change manga URL while preserving downloaded chapters as local
 router.post('/:id/migrate-source', async (req, res) => {
     try {
-        const { newUrl } = req.body;
-        if (!newUrl) return res.status(400).json({ error: 'New URL is required' });
+        const { newUrl: rawNewUrl } = req.body;
+        if (!rawNewUrl) return res.status(400).json({ error: 'New URL is required' });
 
         const bookmark = await bookmarkDb.getById(req.params.id, req.user.id);
         if (!bookmark) return res.status(404).json({ error: 'Bookmark not found' });
 
-        const scraper = scraperFactory.getScraperForUrl(newUrl);
+        const scraper = scraperFactory.getScraperForUrl(rawNewUrl);
         if (!scraper) return res.status(400).json({ error: 'No scraper found for this URL' });
+
+        const newUrl = scraper.websiteName === 'comix.li' ? normalizeComixUrl(rawNewUrl) : rawNewUrl;
 
         const db = getDb();
 

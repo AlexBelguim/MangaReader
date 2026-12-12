@@ -4,6 +4,7 @@
  */
 
 import { getDb } from '../database.js';
+import { normalizeComixUrl } from '../scrapers/sites/comix.js';
 import fs from 'fs-extra';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -215,6 +216,145 @@ async function runInCodeMigrations(db, applied) {
                     ) WHERE user_id IS NULL
                 `).run();
                 console.log(`  ✓ Assigned owners to ${r.changes} series`);
+            }
+        },
+        {
+            name: '007_comix_li',
+            run: () => {
+                // comix.to moved to comix.li: update stored bookmark, chapter,
+                // version, favorite, and queued-job URLs while guarding against
+                // pre-existing UNIQUE/PRIMARY KEY collisions.
+                const counts = {
+                    bookmarks: 0,
+                    chapters: 0,
+                    downloadedVersions: 0,
+                    deletedChapterUrls: 0,
+                    updatedChapters: 0,
+                    favorites: 0,
+                    jobQueue: 0
+                };
+
+                const migrate = db.transaction(() => {
+                    const bmRows = db.prepare(`
+                        SELECT id, user_id, url, website, cover
+                        FROM bookmarks
+                        WHERE url LIKE '%comix.to%'
+                           OR LOWER(COALESCE(website, '')) = 'comix.to'
+                           OR cover LIKE '%comix.to%'
+                    `).all();
+                    const findBmCollision = db.prepare('SELECT id FROM bookmarks WHERE user_id = ? AND url = ? AND id != ?');
+                    const updateBm = db.prepare('UPDATE bookmarks SET url = ?, website = ?, cover = ? WHERE id = ?');
+                    for (const row of bmRows) {
+                        const candidateUrl = normalizeComixUrl(row.url);
+                        const hasCollision = candidateUrl !== row.url && findBmCollision.get(row.user_id, candidateUrl, row.id);
+                        const nextUrl = hasCollision ? row.url : candidateUrl;
+                        if (hasCollision) {
+                            console.warn(`  ! Keeping bookmark ${row.id} at ${row.url}: target ${candidateUrl} already exists for user ${row.user_id}`);
+                        }
+                        const nextWebsite = row.website?.toLowerCase() === 'comix.to' ? 'comix.li' : row.website;
+                        const nextCover = row.cover ? normalizeComixUrl(row.cover) : row.cover;
+                        if (nextUrl !== row.url || nextWebsite !== row.website || nextCover !== row.cover) {
+                            updateBm.run(nextUrl, nextWebsite, nextCover, row.id);
+                            counts.bookmarks++;
+                        }
+                    }
+
+                    const chRows = db.prepare("SELECT id, bookmark_id, url FROM chapters WHERE url LIKE '%comix.to%'").all();
+                    const findChCollision = db.prepare('SELECT id FROM chapters WHERE bookmark_id = ? AND url = ? AND id != ?');
+                    const deleteCh = db.prepare('DELETE FROM chapters WHERE id = ?');
+                    const updateCh = db.prepare('UPDATE chapters SET url = ? WHERE id = ?');
+                    for (const row of chRows) {
+                        const nextUrl = normalizeComixUrl(row.url);
+                        if (nextUrl === row.url) continue;
+                        if (findChCollision.get(row.bookmark_id, nextUrl, row.id)) {
+                            deleteCh.run(row.id);
+                        } else {
+                            updateCh.run(nextUrl, row.id);
+                        }
+                        counts.chapters++;
+                    }
+
+                    const dvRows = db.prepare("SELECT bookmark_id, chapter_number, url FROM downloaded_versions WHERE url LIKE '%comix.to%'").all();
+                    const insertDv = db.prepare('INSERT OR IGNORE INTO downloaded_versions (bookmark_id, chapter_number, url) VALUES (?, ?, ?)');
+                    const deleteDv = db.prepare('DELETE FROM downloaded_versions WHERE bookmark_id = ? AND chapter_number = ? AND url = ?');
+                    for (const row of dvRows) {
+                        const nextUrl = normalizeComixUrl(row.url);
+                        if (nextUrl === row.url) continue;
+                        insertDv.run(row.bookmark_id, row.chapter_number, nextUrl);
+                        deleteDv.run(row.bookmark_id, row.chapter_number, row.url);
+                        counts.downloadedVersions++;
+                    }
+
+                    const delRows = db.prepare("SELECT bookmark_id, url FROM deleted_chapter_urls WHERE url LIKE '%comix.to%'").all();
+                    const insertDel = db.prepare('INSERT OR IGNORE INTO deleted_chapter_urls (bookmark_id, url) VALUES (?, ?)');
+                    const deleteDel = db.prepare('DELETE FROM deleted_chapter_urls WHERE bookmark_id = ? AND url = ?');
+                    for (const row of delRows) {
+                        const nextUrl = normalizeComixUrl(row.url);
+                        if (nextUrl === row.url) continue;
+                        insertDel.run(row.bookmark_id, nextUrl);
+                        deleteDel.run(row.bookmark_id, row.url);
+                        counts.deletedChapterUrls++;
+                    }
+
+                    const updRows = db.prepare("SELECT id, old_url, new_urls FROM updated_chapters WHERE old_url LIKE '%comix.to%' OR new_urls LIKE '%comix.to%'").all();
+                    const updateUpd = db.prepare('UPDATE updated_chapters SET old_url = ?, new_urls = ? WHERE id = ?');
+                    for (const row of updRows) {
+                        const nextOldUrl = row.old_url ? normalizeComixUrl(row.old_url) : row.old_url;
+                        let nextNewUrls = row.new_urls;
+                        if (row.new_urls) {
+                            try {
+                                const parsed = JSON.parse(row.new_urls);
+                                if (Array.isArray(parsed)) {
+                                    nextNewUrls = JSON.stringify(parsed.map(u => typeof u === 'string' ? normalizeComixUrl(u) : u));
+                                }
+                            } catch { /* preserve unparseable payload */ }
+                        }
+                        if (nextOldUrl !== row.old_url || nextNewUrls !== row.new_urls) {
+                            updateUpd.run(nextOldUrl, nextNewUrls, row.id);
+                            counts.updatedChapters++;
+                        }
+                    }
+
+                    const favRows = db.prepare("SELECT id, chapter_url FROM favorites WHERE chapter_url LIKE '%comix.to%'").all();
+                    const updateFav = db.prepare('UPDATE favorites SET chapter_url = ? WHERE id = ?');
+                    for (const row of favRows) {
+                        const nextUrl = normalizeComixUrl(row.chapter_url);
+                        if (nextUrl !== row.chapter_url) {
+                            updateFav.run(nextUrl, row.id);
+                            counts.favorites++;
+                        }
+                    }
+
+                    const jobRows = db.prepare("SELECT id, data FROM job_queue WHERE status IN ('pending', 'processing') AND data LIKE '%comix.to%'").all();
+                    const updateJob = db.prepare('UPDATE job_queue SET data = ? WHERE id = ?');
+                    for (const row of jobRows) {
+                        try {
+                            const parsed = JSON.parse(row.data);
+                            let changed = false;
+                            for (const key of ['url', 'chapterUrl']) {
+                                if (typeof parsed[key] === 'string') {
+                                    const next = normalizeComixUrl(parsed[key]);
+                                    if (next !== parsed[key]) {
+                                        parsed[key] = next;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            if (changed) {
+                                updateJob.run(JSON.stringify(parsed), row.id);
+                                counts.jobQueue++;
+                            }
+                        } catch { /* ignore malformed job JSON */ }
+                    }
+                });
+
+                migrate();
+                console.log(
+                    `  ✓ Migrated comix.to -> comix.li (` +
+                    `bookmarks: ${counts.bookmarks}, chapters: ${counts.chapters}, ` +
+                    `versions: ${counts.downloadedVersions}, deleted: ${counts.deletedChapterUrls}, ` +
+                    `updates: ${counts.updatedChapters}, favorites: ${counts.favorites}, jobs: ${counts.jobQueue})`
+                );
             }
         }
     ];

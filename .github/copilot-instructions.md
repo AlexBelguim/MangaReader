@@ -15,7 +15,7 @@ This is a Node.js Puppeteer-based manga scraper application.
 - `src/bookmarks.js` - Bookmark management (CRUD operations)
 - `src/downloader.js` - Image downloading functionality
 - `src/scrapers/base.js` - Base scraper class
-- `src/scrapers/comix.js` - comix.to website scraper
+- `src/scrapers/sites/comix.js` - comix.li website scraper
 - `src/scrapers/index.js` - Scraper factory
 
 ## Adding New Website Scrapers

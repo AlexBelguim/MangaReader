@@ -1,7 +1,7 @@
 /**
  * Site human-verification challenges, and the per-site gate they close.
  *
- * Some sources (comix.to's "/@waf/challenge" rotate-the-picture check) stop
+ * Some sources (comix.li's "/@waf/challenge" rotate-the-picture check) stop
  * serving pages to automated browsers and show a puzzle instead. The app
  * cannot and should not solve those; what it can do is notice, stop
  * hammering the site, and tell the user so they can complete the check

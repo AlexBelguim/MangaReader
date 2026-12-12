@@ -1,7 +1,7 @@
 /**
  * Human-verification hand-off UI.
  *
- * Some sites (comix.to) stop serving the scraper and show a "verify you're
+ * Some sites (comix.li) stop serving the scraper and show a "verify you're
  * human" puzzle instead. The scraper cannot get past it; the user can, in
  * their own browser. The site then trusts that browser through a cookie.
  * Browsers never let this page read another site's cookies, so the user

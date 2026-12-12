@@ -74,7 +74,7 @@ function armExpiryTimer(site) {
   };
 
   // The cookie's stated expiry has come. That does not mean the site has
-  // stopped accepting it - comix.to renews `waf_pass` while it is used, so
+  // stopped accepting it - comix.li renews `waf_pass` while it is used, so
   // the stored expiry is often just stale. Ask the site once before making
   // every download wait for a person; only a real check closes the gate.
   const fire = async () => {

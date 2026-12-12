@@ -32,7 +32,7 @@ async function cacheSearchCover(coverUrl, index) {
     const filePath = path.join(SEARCH_CACHE_DIR, fileName);
 
     // Use the parent site as referer, not the CDN host
-    // e.g. for static.comix.to images, referer should be comix.to
+    // e.g. for static.comix.li images, referer should be comix.li
     const urlObj = new URL(fullUrl);
     const hostParts = urlObj.hostname.split('.');
     const parentDomain = hostParts.length > 2 

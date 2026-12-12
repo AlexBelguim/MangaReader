@@ -495,7 +495,7 @@ function renderMigrateSourceModal() {
             <div style="display: flex; gap: 8px;">
               <input type="text" id="migrate-search-input" placeholder="Search manga title..." value="${manga.alias || manga.title}" style="flex: 1;">
               <select id="migrate-search-scraper" style="width: 150px;">
-                <option value="comix.to">comix.to</option>
+                <option value="comix.li">comix.li</option>
               </select>
               <button class="btn btn-secondary" id="migrate-search-btn">${icon('search')} Search</button>
             </div>

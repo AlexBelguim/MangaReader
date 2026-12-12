@@ -7,10 +7,28 @@ import { reportChallenge, clearChallenge, isChallengeError } from '../util/chall
 import { applySiteSession, refreshSiteSession, cookieDomainMatchesSite } from '../util/site-session.js';
 import { waitForCloudflare } from '../util/cloudflare.js';
 
-const SITE = 'comix.to';
+const SITE = 'comix.li';
 const CHALLENGE_PATH = '/@waf/challenge';
 
-// comix.to answers automated traffic with its own "Verify you're human"
+/**
+ * Rewrite legacy `comix.to` (and subdomain like `static.comix.to`) URLs to
+ * `comix.li`. Leaves unrelated domains untouched.
+ */
+export function normalizeComixUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.hostname === 'comix.to' || parsed.hostname.endsWith('.comix.to')) {
+      parsed.hostname = parsed.hostname.slice(0, -3) + '.li';
+      return parsed.toString();
+    }
+    return rawUrl;
+  } catch {
+    return rawUrl.replace(/(^|[/.])comix\.to(?=[/?#]|$)/gi, '$1comix.li');
+  }
+}
+
+// comix.li answers automated traffic with its own "Verify you're human"
 // puzzle at /@waf/challenge (a redirect from whatever page was requested).
 // Nothing here can solve it; detect it, record it, and fail with a message
 // that says what to do instead of reporting "no chapters" or "no pages".
@@ -26,8 +44,8 @@ function throwIfChallenge(url, usedSession = false) {
 
 const CF_TITLE_RE = /just a moment|checking your browser|even geduld/i;
 
-const DOMAIN = '.comix.to';
-const BASE_URL = 'https://comix.to';
+const DOMAIN = '.comix.li';
+const BASE_URL = 'https://comix.li';
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 // ─── HTML Parsing Helpers ────────────────────────────────────────────
@@ -77,7 +95,7 @@ async function extractChaptersFromDom(page) {
 // ─── Page setup: saved session + FlareSolverr ────────────────────────
 
 /**
- * Get a Puppeteer page ready to load comix.to.
+ * Get a Puppeteer page ready to load comix.li.
  *
  * With a saved session (cookies + user agent from the browser the user
  * completed the site's human check in) the page presents exactly that:
@@ -127,8 +145,8 @@ async function settleLanding(page, session = null) {
     const passed = await waitForCloudflare(page, { maxWait: 30000 });
     if (!passed) {
       throw new Error(session
-        ? 'comix.to: the Cloudflare check did not clear in the headless browser while it was using the saved cookies (FlareSolverr is skipped then). Complete the check in your browser again and paste cookies exported right after it, or forget the saved session on the Scrapers page.'
-        : 'comix.to: the Cloudflare check did not clear in the headless browser.');
+        ? 'comix.li: the Cloudflare check did not clear in the headless browser while it was using the saved cookies (FlareSolverr is skipped then). Complete the check in your browser again and paste cookies exported right after it, or forget the saved session on the Scrapers page.'
+        : 'comix.li: the Cloudflare check did not clear in the headless browser.');
     }
   }
   throwIfChallenge(page.url(), !!session);
@@ -152,8 +170,8 @@ async function noteAccessOk(page, session) {
 // ─── Scraper ─────────────────────────────────────────────────────────
 
 export class ComixScraper extends BaseScraper {
-  get websiteName() { return 'comix.to'; }
-  get urlPatterns() { return ['comix.to']; }
+  get websiteName() { return 'comix.li'; }
+  get urlPatterns() { return ['comix.li', 'comix.to']; }
   get supportsQuickCheck() { return true; }
   get supportsSearch() { return true; }
   get supportsSession() { return true; }
@@ -170,13 +188,14 @@ export class ComixScraper extends BaseScraper {
   // manga with many new chapters spread across several pages is fully covered,
   // while an up-to-date manga still only loads page one.
   async quickCheckUpdates(url, knownChapterUrls = []) {
-    console.log(`  Quick check (paginated): ${url}`);
-    const knownUrlSet = new Set(knownChapterUrls);
+    const targetUrl = normalizeComixUrl(url);
+    console.log(`  Quick check (paginated): ${targetUrl}`);
+    const knownUrlSet = new Set(knownChapterUrls.map(normalizeComixUrl));
 
     await this.createPage();
     try {
-      const { session } = await prepareComixPage(url, this.page);
-      await this.page.goto(url, { waitUntil: 'networkidle2', timeout: 30000 });
+      const { session } = await prepareComixPage(targetUrl, this.page);
+      await this.page.goto(targetUrl, { waitUntil: 'networkidle2', timeout: 30000 });
       await settleLanding(this.page, session);
       await this.randomDelay(500, 1000);
       await this.page.waitForSelector('ul.mchap-list a[href*="chapter-"]', { timeout: 15000 }).catch(() => { });
@@ -201,7 +220,7 @@ export class ComixScraper extends BaseScraper {
   }
 
   /**
-   * Can the headless browser reach comix.to right now (with the saved
+   * Can the headless browser reach comix.li right now (with the saved
    * session, if any)? Used right after the user hands cookies over, to tell
    * them whether the site accepted them. Loads the lightweight home page
    * only. Three outcomes: `ok` (real content), `blocked` (redirected to the
@@ -302,13 +321,14 @@ export class ComixScraper extends BaseScraper {
   // ── Get Manga Info ──
 
   async getMangaInfo(url, { brief = false } = {}) {
+    const targetUrl = normalizeComixUrl(url);
     await this.createPage();
 
     try {
-      const { session } = await prepareComixPage(url, this.page);
+      const { session } = await prepareComixPage(targetUrl, this.page);
 
-      console.log(`  Navigating to: ${url}`);
-      await this.page.goto(url, { waitUntil: 'networkidle2', timeout: 30000 });
+      console.log(`  Navigating to: ${targetUrl}`);
+      await this.page.goto(targetUrl, { waitUntil: 'networkidle2', timeout: 30000 });
       await settleLanding(this.page, session);
       await this.randomDelay(1000, 2000);
       await this.page.waitForSelector('ul.mchap-list a[href*="chapter-"]', { timeout: 15000 }).catch(() => { });
@@ -327,7 +347,7 @@ export class ComixScraper extends BaseScraper {
       if (totalFromPage > 0) console.log(`  Total chapters from page: ${totalFromPage}`);
 
       const { cover, description } = await this.page.evaluate(() => {
-        const allImages = document.querySelectorAll('img[src*="static.comix.to"]');
+        const allImages = document.querySelectorAll('img[src*="static.comix.li"], img[src*="static.comix.to"]');
         let coverEl = null;
         for (const img of allImages) {
           if (img.src && !img.src.includes('avatar') && !img.src.includes('icon') && !img.src.includes('svg')) {
@@ -354,7 +374,7 @@ export class ComixScraper extends BaseScraper {
       if (chapters.length > 0) await noteAccessOk(this.page, session);
 
       return {
-        url, website: this.websiteName, title,
+        url: targetUrl, website: this.websiteName, title,
         totalChapters: totalFromPage || chapters.length,
         uniqueChapters: uniqueCount,
         chapters, duplicateChapters, cover, description
@@ -382,7 +402,7 @@ export class ComixScraper extends BaseScraper {
           // here ends the search with the same clear error as elsewhere.
           ({ session } = await prepareComixPage(searchUrl, page));
 
-          // Strip comix.to's hardcoded default genre exclusions from API calls
+          // Strip comix.li's hardcoded default genre exclusions from API calls
           await page.setRequestInterception(true);
           page.on('request', (req) => {
             if (req.isInterceptResolutionHandled()) return;
@@ -443,7 +463,7 @@ export class ComixScraper extends BaseScraper {
               const href = titleEl.getAttribute('href');
               const title = titleEl.textContent.trim();
               if (!title || !href) return;
-              const url = href.startsWith('http') ? href : 'https://comix.to' + href;
+              const url = href.startsWith('http') ? href : 'https://comix.li' + href;
               if (seen.has(url)) return;
               seen.add(url);
               let cover = null;
@@ -483,7 +503,7 @@ export class ComixScraper extends BaseScraper {
               const title = titleMatch[2].trim();
               if (!title) continue;
               let cover = null;
-              const imgMatch = block.match(/<img[^>]*src="(https:\/\/static\.comix\.to\/[^"]+)"/i);
+              const imgMatch = block.match(/<img[^>]*src="(https:\/\/static\.comix\.(?:li|to)\/[^"]+)"/i);
               if (imgMatch) cover = imgMatch[1];
               let chapterCount = 0;
               const chMatch = block.match(/Ch\.(\d+)/i);
@@ -549,6 +569,7 @@ export class ComixScraper extends BaseScraper {
   // ── Chapter Images ──
 
   async getChapterImages(chapterUrl) {
+    const targetUrl = normalizeComixUrl(chapterUrl);
     await this.createPageClean();
 
     // Bypasses canvas anti-scraping monkey-patches by saving pristine toDataURL reference
@@ -577,8 +598,8 @@ export class ComixScraper extends BaseScraper {
       // page rather than the chapter, to avoid loading the reader twice.
       ({ session, userAgent } = await prepareComixPage(BASE_URL, this.page));
 
-      console.log(`  Loading chapter: ${chapterUrl}`);
-      await this.page.goto(chapterUrl, {
+      console.log(`  Loading chapter: ${targetUrl}`);
+      await this.page.goto(targetUrl, {
         waitUntil: 'networkidle2',
         timeout: 60000
       });
@@ -644,10 +665,10 @@ export class ComixScraper extends BaseScraper {
 
       // Extract headers for authenticated downloads - the same cookies and
       // identity the page used, so image requests look like the same browser.
-      // Cookies only go to comix.to hosts, as a browser would do; an image
+      // Cookies only go to comix.li hosts, as a browser would do; an image
       // host elsewhere never sees them. The pages themselves sit on a
       // separate image host (behind Cloudflare) that answers 403 to any
-      // request carrying a comix.to Referer; the reader loads them with no
+      // request carrying a comix.li Referer; the reader loads them with no
       // referrer, so neither do we (null = header not sent).
       const cookies = await this.page.cookies();
       const cookieString = cookies.map(c => `${c.name}=${c.value}`).join('; ');
@@ -659,7 +680,7 @@ export class ComixScraper extends BaseScraper {
       // Awaited here: the bodies can only be read while the page is open.
       const withData = await Promise.all(images.map(async img => {
         const sameSite = isSiteHost(img.url);
-        const headers = { 'Referer': sameSite ? chapterUrl : null, 'User-Agent': ua };
+        const headers = { 'Referer': sameSite ? targetUrl : null, 'User-Agent': ua };
         if (cookieString && sameSite) headers['Cookie'] = cookieString;
         const data = img.url.startsWith('data:') ? null : await loadedImages.get(img.url);
         return data ? { ...img, headers, data } : { ...img, headers };

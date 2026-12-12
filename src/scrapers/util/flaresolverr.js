@@ -100,7 +100,7 @@ export async function fetchPage(url, maxTimeout = 60000, waitTime = 0) {
  * Useful for setting cookies on a puppeteer page after FlareSolverr solves the challenge.
  * 
  * @param {Array} fsCookies - Cookies from FlareSolverr response
- * @param {string} domain - Domain to set cookies for (e.g. '.comix.to')
+ * @param {string} domain - Domain to set cookies for (e.g. '.comix.li')
  * @returns {Array} Puppeteer-compatible cookie objects
  */
 export function toPuppeteerCookies(fsCookies, domain) {

@@ -250,7 +250,7 @@ import{a as v}from"./api-B6XGKvxq.js";const De=Object.create(null);De.open="0";D
         <div class="modal-body">
           <div class="form-group">
             <label for="manga-url">Manga URL</label>
-            <input type="url" id="manga-url" placeholder="https://comix.to/..." required>
+            <input type="url" id="manga-url" placeholder="https://comix.li/..." required>
           </div>
         </div>
         <div class="modal-footer">
@@ -961,7 +961,7 @@ import{a as v}from"./api-B6XGKvxq.js";const De=Object.create(null);De.open="0";D
             <div style="display: flex; gap: 8px;">
               <input type="text" id="migrate-search-input" placeholder="Search manga title..." value="${e.alias||e.title}" style="flex: 1;">
               <select id="migrate-search-scraper" style="width: 150px;">
-                <option value="comix.to">comix.to</option>
+                <option value="comix.li">comix.li</option>
               </select>
               <button class="btn btn-secondary" id="migrate-search-btn">${g("search")} Search</button>
             </div>

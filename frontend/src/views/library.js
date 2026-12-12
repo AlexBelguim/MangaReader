@@ -558,7 +558,7 @@ function renderAddModal() {
         <div class="modal-body">
           <div class="form-group">
             <label for="manga-url">Manga URL</label>
-            <input type="url" id="manga-url" placeholder="https://comix.to/..." required>
+            <input type="url" id="manga-url" placeholder="https://comix.li/..." required>
           </div>
         </div>
         <div class="modal-footer">
