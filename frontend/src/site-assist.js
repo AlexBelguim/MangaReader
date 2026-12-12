@@ -39,23 +39,217 @@ function modifiersOf(e) {
 
 export function closeAssistModal() {
     if (!current) return;
-    const { socket, modal, site, onKey } = current;
+    const { socket, modal, site, onKey, onCleanup } = current;
     current = null;
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('keyup', onKey, true);
-    try { socket.emit('assist:stop', { site }); } catch (e) { /* already gone */ }
-    try { socket.disconnect(); } catch (e) { /* already gone */ }
+    if (typeof onCleanup === 'function') {
+        try { onCleanup(); } catch (e) { /* ignore */ }
+    }
+    if (socket) {
+        try { socket.emit('assist:stop', { site }); } catch (e) { /* already gone */ }
+        try { socket.disconnect(); } catch (e) { /* already gone */ }
+    }
     modal.remove();
 }
 
+const KNOWN_NATIVE_DEFAULTS = {
+    'comix.li': {
+        assistUrl: 'https://comix.li/@waf/challenge?return=/',
+        challengePath: '/@waf/challenge',
+        requiredCookies: ['waf_pass']
+    },
+    'nhentai.net': {
+        assistUrl: 'https://nhentai.net/',
+        challengePath: null,
+        requiredCookies: ['cf_clearance', 'age_verified']
+    }
+};
+
+async function openNativeAssistModal({ site, url, reason, onSolved } = {}) {
+    const desktop = window.__HOME_DESKTOP__;
+    closeAssistModal();
+
+    const modal = document.createElement('div');
+    modal.id = MODAL_ID;
+    modal.className = 'modal open site-assist-modal';
+    modal.innerHTML = `
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>Solve ${esc(site)}'s check</h2>
+                <button class="modal-close" data-act="close" title="Close">×</button>
+            </div>
+            <div class="site-assist-body">
+                <p class="site-assist-intro">
+                    ${reason === 'expired'
+                        ? `${esc(site)}'s verification cookies ran out, so downloads are on hold.`
+                        : `${esc(site)} is asking for a human check before downloads can continue.`}
+                    A real desktop browser window will open for ${esc(site)}. Complete the check there — as soon as it passes,
+                    the desktop app reads its <code>HttpOnly</code> cookies and hands them to MangaReader automatically.
+                </p>
+                <div class="site-assist-status" id="site-assist-status" data-status="connecting">Opening ${esc(site)} in a desktop browser window…</div>
+                <div class="site-assist-hint">
+                    Already solved in the popup? Click <strong>Send cookies now</strong> below.
+                    Want the old view? <a href="#" data-act="server">Use server browser instead</a>,
+                    or <a href="#" data-act="paste">paste cookies manually</a>.
+                </div>
+            </div>
+            <div class="site-assist-footer">
+                <button type="button" class="btn btn-secondary" data-act="reopen">Reopen window</button>
+                <button type="button" class="btn btn-primary" data-act="send-cookies">Send cookies now</button>
+                <button type="button" class="btn btn-secondary" data-act="close">Close</button>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+
+    const statusEl = modal.querySelector('#site-assist-status');
+    const sendBtn = modal.querySelector('[data-act="send-cookies"]');
+    const reopenBtn = modal.querySelector('[data-act="reopen"]');
+    const setStatus = (status, message) => {
+        statusEl.dataset.status = status;
+        statusEl.textContent = message || '';
+    };
+
+    let closed = false;
+    let busy = false;
+    let runToken = 0;
+
+    const onKey = (e) => {
+        if (!current || current.modal !== modal) return;
+        if (e.key === 'Escape' && e.type === 'keydown') {
+            closeAssistModal();
+        }
+    };
+    document.addEventListener('keydown', onKey, true);
+
+    modal.querySelector('.modal-overlay').addEventListener('click', closeAssistModal);
+    modal.querySelectorAll('[data-act="close"]').forEach(b => b.addEventListener('click', closeAssistModal));
+    modal.querySelector('[data-act="server"]').addEventListener('click', (e) => {
+        e.preventDefault();
+        closeAssistModal();
+        openAssistModal({ site, url, reason, onSolved, forceServer: true });
+    });
+    modal.querySelector('[data-act="paste"]').addEventListener('click', (e) => {
+        e.preventDefault();
+        closeAssistModal();
+        openCookieImportModal({ site, url, stale: reason === 'expired' || reason === 'rejected', onImported: onSolved });
+    });
+
+    current = {
+        site,
+        socket: null,
+        modal,
+        onKey,
+        onCleanup: () => {
+            closed = true;
+            desktop.closeSiteCheck?.().catch(() => { });
+        }
+    };
+
+    const submitCookies = async (cookies) => {
+        if (closed || busy) return;
+        if (!Array.isArray(cookies) || cookies.length === 0) {
+            setStatus('error', `No ${site} cookies found yet in the desktop browser. Complete the check in the popup window first.`);
+            return;
+        }
+        busy = true;
+        sendBtn.disabled = true;
+        reopenBtn.disabled = true;
+        setStatus('connecting', `Sending ${cookies.length} cookies to MangaReader and testing…`);
+        try {
+            const res = await api.importSiteSession(site, JSON.stringify(cookies), navigator.userAgent || '');
+            if (closed) return;
+            if (res?.probe?.ok) {
+                setStatus('solved', `${site} accepted the cookies (${cookies.length} saved). Waiting work resumes by itself.`);
+                showToast(`${site}: check passed, waiting work resumes`, 'success');
+                if (typeof onSolved === 'function') onSolved(res);
+                setTimeout(closeAssistModal, 1500);
+            } else if (res?.probe?.blocked) {
+                setStatus('error', `${site} still asked for the check on the server (${cookies.length} cookies sent). Reopen the window and complete it, then click "Send cookies now".`);
+            } else {
+                const count = res?.session?.cookieCount ?? cookies.length;
+                setStatus('ended', `Saved ${count} cookies, but the server could not verify them${res?.probe?.error ? `: ${res.probe.error}` : '.'}`);
+                if (typeof onSolved === 'function') onSolved(res);
+            }
+        } catch (err) {
+            if (!closed) setStatus('error', err?.message || 'Failed to hand cookies to MangaReader');
+        } finally {
+            busy = false;
+            sendBtn.disabled = false;
+            reopenBtn.disabled = false;
+        }
+    };
+
+    let gateInfo = null;
+    try {
+        const statusData = await api.getSiteStatus();
+        gateInfo = statusData?.gated?.find(g => g.site === site) || null;
+    } catch { /* fallback below */ }
+    if (closed) return;
+
+    const defaults = KNOWN_NATIVE_DEFAULTS[site] || {};
+    const startUrl = gateInfo?.assistUrl || defaults.assistUrl || url || gateInfo?.url || `https://${site}/`;
+    const requiredCookies = gateInfo?.cookieNames?.length ? gateInfo.cookieNames : (defaults.requiredCookies || []);
+    const challengePath = startUrl.includes('/@waf/challenge')
+        ? '/@waf/challenge'
+        : (defaults.challengePath ?? null);
+
+    const launchCheckWindow = async () => {
+        const token = ++runToken;
+        setStatus('streaming', `Complete ${site}'s check in the popup window…`);
+        try {
+            const result = await desktop.solveSiteCheck({
+                site,
+                url: startUrl,
+                challengePath,
+                requiredCookies
+            });
+            if (closed || token !== runToken) return;
+            if (result?.ok && Array.isArray(result.cookies) && result.cookies.length > 0) {
+                await submitCookies(result.cookies);
+            } else if (result?.cancelled) {
+                setStatus('ended', result.message || 'Check window closed. Click "Reopen window" to try again.');
+            } else if (result?.message) {
+                setStatus('error', result.message);
+            }
+        } catch (err) {
+            if (!closed && token === runToken) {
+                setStatus('error', typeof err === 'string' ? err : (err?.message || 'Failed to open check window'));
+            }
+        }
+    };
+
+    sendBtn.addEventListener('click', async () => {
+        if (busy) return;
+        try {
+            const cookies = await desktop.getSiteCookies(site);
+            await submitCookies(cookies);
+        } catch (err) {
+            setStatus('error', typeof err === 'string' ? err : (err?.message || 'Could not read desktop cookies'));
+        }
+    });
+
+    reopenBtn.addEventListener('click', () => {
+        if (!busy) launchCheckWindow();
+    });
+
+    launchCheckWindow();
+}
+
 /**
- * Open the streamed check for a site.
- * @param {{ site: string, url?: string, reason?: string, onSolved?: () => void }} opts
+ * Open the streamed check for a site (or native desktop popup when inside Home Desktop).
+ * @param {{ site: string, url?: string, reason?: string, onSolved?: () => void, forceServer?: boolean }} opts
  */
-export function openAssistModal({ site, url, reason, onSolved } = {}) {
+export function openAssistModal({ site, url, reason, onSolved, forceServer = false } = {}) {
     if (!site) return;
     if (!session.isAdmin) {
         showToast('Only an admin can solve a site check for the scraper', 'error');
+        return;
+    }
+    if (!forceServer && typeof window.__HOME_DESKTOP__?.solveSiteCheck === 'function') {
+        openNativeAssistModal({ site, url, reason, onSolved });
         return;
     }
     closeAssistModal();

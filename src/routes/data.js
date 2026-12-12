@@ -6,6 +6,7 @@ import express from 'express';
 import { bookmarkDb, chapterSettingsDb, trophyDb, readerSettingsDb, getDb } from '../database.js';
 import { getPrimaryAdminId } from '../db/connection.js';
 import { getChallenges, clearChallenge } from '../scrapers/util/challenge.js';
+import { gatedSites } from '../scrapers/util/site-gate.js';
 import {
     parseCookieInput, sanitiseUserAgent, setSiteSession, clearSiteSession, markSiteSessionStale,
     listSiteSessions, purgeSiteCookiesFromBrowser, hasSiteSession
@@ -23,7 +24,7 @@ const router = express.Router();
 // and the admin's browser user agent only for admins.
 router.get('/site-status', (req, res) => {
     const detailed = req.user?.role === 'admin';
-    res.json({ challenges: getChallenges(), sessions: listSiteSessions({ detailed }) });
+    res.json({ challenges: getChallenges(), sessions: listSiteSessions({ detailed }), gated: gatedSites() });
 });
 
 // Try the cookies already saved for a site. The app flags a session when

@@ -132,6 +132,7 @@ export function registerGatedSites(list = []) {
       site,
       cookieNames: [...(scraper.sessionCookieNames || [])],
       url: scraper.siteUrl,
+      assistUrl: scraper.assistUrl || scraper.siteUrl,
       scraper
     });
     armExpiryTimer(site);
@@ -145,7 +146,7 @@ export function registerGatedSites(list = []) {
 
 /** Sites with a human check the user can pass, with what an assisted solve needs. */
 export function gatedSites() {
-  return [...gated.values()].map(({ site, cookieNames, url }) => ({ site, cookieNames, url }));
+  return [...gated.values()].map(({ site, cookieNames, url, assistUrl }) => ({ site, cookieNames, url, assistUrl }));
 }
 
 export function gatedSite(site) {
