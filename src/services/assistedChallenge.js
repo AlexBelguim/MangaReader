@@ -33,7 +33,7 @@ import jwt from 'jsonwebtoken';
 import { CONFIG } from '../config.js';
 import { usersDb } from '../db/users.js';
 import { gatedSite } from '../scrapers/util/site-gate.js';
-import { clearChallenge } from '../scrapers/util/challenge.js';
+import { clearChallenge, getChallenge } from '../scrapers/util/challenge.js';
 import { setSiteSession, cookiesFromBrowser, cookieDomainMatchesSite } from '../scrapers/util/site-session.js';
 
 export const ASSIST_NAMESPACE = '/assist';
@@ -76,6 +76,10 @@ class AssistSession {
     this.viewers = new Set();
     this.timers = { poll: null, deadline: null, idle: null };
     this.startedAt = Date.now();
+    this.initialCookies = new Map();
+    this.isChapterStart = false;
+    this.sawChallenge = false;
+    this.sawApiOk = false;
   }
 
   emit(event, payload) {
@@ -95,6 +99,31 @@ class AssistSession {
     const page = await browser.newPage();
     this.page = page;
     await page.setViewport(VIEWPORT);
+
+    // Snapshot existing check cookies so stale profile cookies do not skip a fresh solve.
+    const existingAll = await browser.cookies().catch(() => []);
+    for (const c of cookiesFromBrowser(site, existingAll)) {
+      this.initialCookies.set(`${c.name}|${c.domain}`, c.value);
+    }
+
+    let startUrl = gate.url;
+    const active = getChallenge(site);
+    if (active?.url && !gate.scraper.isChallengeUrl?.(active.url)) {
+      try {
+        if (cookieDomainMatchesSite(new URL(active.url).hostname, site)) startUrl = active.url;
+      } catch { /* fallback to gate.url */ }
+    }
+    this.isChapterStart = /\/chapter-/i.test(startUrl);
+
+    page.on('response', (res) => {
+      const u = res.url();
+      const s = res.status();
+      if (u.includes('challenges.cloudflare.com')) this.sawChallenge = true;
+      if (u.includes('/api/v1/chapters/')) {
+        if ([403, 429, 503].includes(s)) this.sawChallenge = true;
+        else if (s === 200) this.sawApiOk = true;
+      }
+    });
 
     // Whatever the person clicks, this page only ever shows the site (and
     // its subdomains); a link elsewhere is simply refused.
@@ -138,7 +167,7 @@ class AssistSession {
     this.timers.deadline = setTimeout(() => this.end('timeout'), MAX_SESSION_MS);
 
     this.setState('loading', `Opening ${site}…`);
-    page.goto(gate.url, { waitUntil: 'domcontentloaded', timeout: 45000 })
+    page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: 45000 })
       .catch(e => {
         if (!this.ended) this.setState('error', `${site} could not be loaded: ${e.message}`);
       });
@@ -155,11 +184,33 @@ class AssistSession {
     if (!url || url === 'about:blank' || this.gate.scraper.isChallengeUrl(url)) return false;
     const title = await this.page.title().catch(() => '');
     if (CF_TITLE_RE.test(title)) return false;
+    if (typeof this.gate.scraper.isAssistedChallengeVisible === 'function'
+      && await this.gate.scraper.isAssistedChallengeVisible(this.page).catch(() => false)) {
+      return false;
+    }
 
     const all = await this.page.browser().cookies().catch(() => []);
     const cookies = cookiesFromBrowser(this.site, all);
     const names = new Set(cookies.map(c => c.name));
-    if (this.gate.cookieNames.length ? !this.gate.cookieNames.every(n => names.has(n)) : cookies.length === 0) return false;
+    const hasCheckCookie = this.gate.cookieNames.length
+      ? this.gate.cookieNames.some(n => names.has(n))
+      : cookies.length > 0;
+    if (!hasCheckCookie) return false;
+
+    const relevant = this.gate.cookieNames.length
+      ? cookies.filter(c => this.gate.cookieNames.includes(c.name))
+      : cookies;
+    const hasFreshCookie = relevant.some(c => this.initialCookies.get(`${c.name}|${c.domain}`) !== c.value);
+
+    if (this.isChapterStart) {
+      const readerReady = this.sawApiOk || (
+        typeof this.gate.scraper.isAssistedPageReady === 'function'
+        && await this.gate.scraper.isAssistedPageReady(this.page).catch(() => false)
+      );
+      if (!readerReady && !(hasFreshCookie && !this.sawChallenge)) return false;
+    } else if (!hasFreshCookie) {
+      return false;
+    }
 
     this.solved = true;
     const userAgent = await this.page.evaluate(() => navigator.userAgent).catch(() => '');

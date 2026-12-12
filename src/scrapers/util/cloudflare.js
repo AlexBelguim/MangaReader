@@ -41,6 +41,7 @@ export async function waitForCloudflare(page, { maxWait = 30000, delayFn } = {})
         const title = document.title.toLowerCase();
         const body = document.body?.innerText?.toLowerCase() || '';
         return title.includes('just a moment') ||
+          title.includes('even geduld') ||
           title.includes('checking your browser') ||
           body.includes('checking your browser') ||
           body.includes('ray id');

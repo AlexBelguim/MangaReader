@@ -1,12 +1,161 @@
 import { BaseScraper } from '../base.js';
-import { launchBrowser } from '../util/stealth-browser.js';
+import { launchBrowser, DEFAULT_USER_AGENT } from '../util/stealth-browser.js';
 import { waitForCloudflare } from '../util/cloudflare.js';
+import { reportChallenge, clearChallenge, isChallengeError } from '../util/challenge.js';
+import { applySiteSession, refreshSiteSession } from '../util/site-session.js';
+
+const SITE = 'nhentai.net';
+const BASE_URL = 'https://nhentai.net';
+const AGE_BIRTH_MONTH = process.env.NHENTAI_BIRTH_MONTH || '06';
+const AGE_BIRTH_DAY = process.env.NHENTAI_BIRTH_DAY || '15';
+const AGE_BIRTH_YEAR = process.env.NHENTAI_BIRTH_YEAR || '2001';
+const AGE_GATE_SELECTOR = 'form.age-card, #age-month';
+const CF_TITLE_RE = /just a moment|checking your browser|even geduld/i;
+const CHALLENGE_WIDGET_SELECTOR = 'iframe[src*="challenges.cloudflare.com"], #turnstile-wrapper, .cf-turnstile, [data-sitekey]';
+
+async function hasAgeGate(page) {
+  if (!page) return false;
+  return page.evaluate((sel) => Boolean(document.querySelector(sel)), AGE_GATE_SELECTOR).catch(() => false);
+}
+
+async function hasCloudflareChallenge(page) {
+  if (!page) return false;
+  const title = await page.title().catch(() => '');
+  if (CF_TITLE_RE.test(title)) return true;
+  return page.evaluate((sel) => Boolean(document.querySelector(sel)), CHALLENGE_WIDGET_SELECTOR).catch(() => false);
+}
+
+async function hasNhentaiContent(page) {
+  if (!page) return false;
+  return page.evaluate(() => Boolean(
+    document.querySelector('#info h1, #info h2, .gallerythumb img, .gallery')
+  )).catch(() => false);
+}
+
+async function setAgeVerifiedCookie(page) {
+  await page.setCookie({
+    name: 'age_verified',
+    value: '1',
+    url: `${BASE_URL}/`,
+    path: '/',
+    expires: Math.floor(Date.now() / 1000) + 365 * 24 * 60 * 60
+  });
+}
+
+async function prepareNhentaiPage(page) {
+  const session = await applySiteSession(page, SITE);
+  if (!session) {
+    await page.setUserAgent(DEFAULT_USER_AGENT);
+  }
+  if (!session?.cookies?.some((c) => c.name === 'age_verified')) {
+    await setAgeVerifiedCookie(page);
+  }
+  return { session };
+}
+
+async function openNhentaiPage(scraper) {
+  if (scraper?.browser) {
+    const page = await scraper.browser.newPage();
+    return {
+      page,
+      close: async () => {
+        if (!page.isClosed()) {
+          await page.close().catch(() => {});
+        }
+      }
+    };
+  }
+  const { browser, page } = await launchBrowser({ stealth: true });
+  return {
+    page,
+    close: async () => {
+      await browser.close().catch(() => {});
+    }
+  };
+}
+
+/**
+ * Confirm the 18+ birthday prompt when nhentai renders its client-side age gate.
+ */
+export async function ensureAgeConfirmed(page, { waitSelector = '#info, .gallerythumb img, .gallery' } = {}) {
+  await page.waitForSelector(`${AGE_GATE_SELECTOR}, ${waitSelector}`, { timeout: 4000 }).catch(() => {});
+  if (!(await hasAgeGate(page))) return;
+
+  console.log(`  [nhentai] Age confirmation prompt detected; submitting DOB ${AGE_BIRTH_MONTH}/${AGE_BIRTH_DAY}/${AGE_BIRTH_YEAR}`);
+  for (const [selector, value] of [
+    ['#age-month', AGE_BIRTH_MONTH],
+    ['#age-day', AGE_BIRTH_DAY],
+    ['#age-year', AGE_BIRTH_YEAR]
+  ]) {
+    await page.click(selector, { clickCount: 3 });
+    await page.keyboard.press('Backspace');
+    await page.type(selector, value);
+  }
+  await page.click('form.age-card button[type="submit"]');
+
+  await page.waitForFunction(
+    (gateSel) => !document.querySelector(gateSel),
+    { timeout: 15000 },
+    AGE_GATE_SELECTOR
+  ).catch(() => {});
+
+  if (waitSelector) {
+    await page.waitForSelector(waitSelector, { timeout: 10000 }).catch(() => {});
+  }
+
+  if (await hasAgeGate(page)) {
+    throw new Error('nhentai.net age confirmation gate remained active after submitting date of birth');
+  }
+}
+
+async function settleNhentaiPage(page, session, targetUrl, { delayFn, waitSelector } = {}) {
+  const cfPassed = await waitForCloudflare(page, { delayFn });
+  if (!cfPassed || await hasCloudflareChallenge(page)) {
+    throw reportChallenge(SITE, targetUrl || page.url(), { usedSession: !!session });
+  }
+
+  await ensureAgeConfirmed(page, { waitSelector });
+
+  if (await hasCloudflareChallenge(page)) {
+    throw reportChallenge(SITE, targetUrl || page.url(), { usedSession: !!session });
+  }
+
+  clearChallenge(SITE);
+  if (session) {
+    try {
+      refreshSiteSession(SITE, await page.cookies());
+    } catch (e) {
+      console.warn(`  [nhentai] Could not refresh saved session: ${e.message}`);
+    }
+  }
+}
 
 // Gallery image URLs are immutable, so cache them briefly to avoid relaunching
 // a browser every time the same gallery is reopened in the reader.
 const GALLERY_URL_CACHE = new Map(); // galleryId -> { ts, data }
 const GALLERY_URL_CACHE_TTL = 30 * 60 * 1000; // 30 minutes
 const GALLERY_URL_CACHE_MAX = 200;
+
+function thumbsToFullImageUrls(thumbs, byPage = new Map()) {
+  let added = 0;
+  for (const thumbUrl of thumbs) {
+    const m = thumbUrl.match(/\/galleries\/(\d+)\/(\d+)t\.([a-zA-Z0-9]+)/);
+    if (!m) continue;
+    const [, mediaId, pageNum, ext] = m;
+    const pageNumInt = parseInt(pageNum, 10);
+    if (byPage.has(pageNumInt)) continue;
+    byPage.set(pageNumInt, `https://i3.nhentai.net/galleries/${mediaId}/${pageNum}.${ext}`);
+    added++;
+  }
+  return added;
+}
+
+function cacheGalleryUrls(galleryId, result) {
+  if (GALLERY_URL_CACHE.size >= GALLERY_URL_CACHE_MAX) {
+    GALLERY_URL_CACHE.delete(GALLERY_URL_CACHE.keys().next().value);
+  }
+  GALLERY_URL_CACHE.set(galleryId, { ts: Date.now(), data: result });
+}
 
 /**
  * Scraper for nhentai.net website
@@ -19,8 +168,44 @@ const GALLERY_URL_CACHE_MAX = 200;
  * Page-by-page navigation (not scroll-based), so does NOT use chapter-images feature.
  */
 export class NhentaiScraper extends BaseScraper {
-  get websiteName() { return 'nhentai.net'; }
+  get websiteName() { return SITE; }
   get urlPatterns() { return ['nhentai.net/g/']; }
+  get supportsSession() { return true; }
+  get siteUrl() { return `${BASE_URL}/`; }
+  get sessionCookieNames() { return ['cf_clearance', 'age_verified']; }
+
+  async isAssistedChallengeVisible(page) {
+    return (await hasCloudflareChallenge(page)) || (await hasAgeGate(page));
+  }
+
+  async isAssistedPageReady(page) {
+    return hasNhentaiContent(page);
+  }
+
+  async checkAccess() {
+    const { page, close } = await openNhentaiPage(this);
+    try {
+      const { session } = await prepareNhentaiPage(page);
+      await page.goto(this.siteUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      const cfPassed = await waitForCloudflare(page, { maxWait: 15000 });
+      if (!cfPassed || await hasCloudflareChallenge(page)) {
+        return { ok: false, blocked: true };
+      }
+      await ensureAgeConfirmed(page, { waitSelector: '.gallery' });
+      if (await hasCloudflareChallenge(page)) {
+        return { ok: false, blocked: true };
+      }
+      if (session) {
+        refreshSiteSession(SITE, await page.cookies());
+      }
+      clearChallenge(SITE);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, blocked: isChallengeError(err), error: err.message };
+    } finally {
+      await close();
+    }
+  }
 
   getGalleryId(url) {
     const match = url.match(/\/g\/(\d+)/);
@@ -28,16 +213,15 @@ export class NhentaiScraper extends BaseScraper {
   }
 
   async getMangaInfo(url, options = {}) {
-    const { browser, page } = await launchBrowser({ stealth: true });
-
     if (options.signal?.aborted) {
-      await browser.close();
       throw new Error('Aborted');
     }
 
+    const { page, close } = await openNhentaiPage(this);
+
     const abortHandler = () => {
       console.log(`  [nhentai] Abort signal received for getMangaInfo. Closing page...`);
-      page.close().catch(() => {});
+      close().catch(() => {});
     };
 
     if (options.signal) {
@@ -48,9 +232,13 @@ export class NhentaiScraper extends BaseScraper {
       const galleryId = this.getGalleryId(url);
       if (!galleryId) throw new Error('Invalid nhentai URL - could not extract gallery ID');
 
+      const { session } = await prepareNhentaiPage(page);
       console.log(`  Navigating to: ${url}`);
-      await page.goto(url, { waitUntil: 'networkidle2', timeout: 60000 });
-      await waitForCloudflare(page, { delayFn: () => this.randomDelay(2000, 3000) });
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      await settleNhentaiPage(page, session, url, {
+        delayFn: () => this.randomDelay(2000, 3000),
+        waitSelector: '#info h1, #info h2, .title'
+      });
       await this.randomDelay(1000, 2000);
 
       if (options.signal?.aborted) {
@@ -98,8 +286,25 @@ export class NhentaiScraper extends BaseScraper {
           allTags.push(el.textContent.trim());
         });
 
-        return { title, cover, pageCount, artists, tags: allTags };
+        const thumbs = Array.from(document.querySelectorAll('.gallerythumb img'))
+          .map(img => img.getAttribute('data-src') || img.src)
+          .filter(src => src && src.includes('nhentai.net'));
+
+        const hasNext = Boolean(document.querySelector('.pagination a.next'));
+
+        return { title, cover, pageCount, artists, tags: allTags, thumbs, hasNext };
       });
+
+      if (!info.hasNext && info.thumbs.length > 0) {
+        const byPage = new Map();
+        thumbsToFullImageUrls(info.thumbs, byPage);
+        if (byPage.size >= info.pageCount) {
+          const images = [...byPage.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([, imgUrl]) => imgUrl);
+          cacheGalleryUrls(galleryId, { galleryId, title: info.title, pageCount: info.pageCount, images });
+        }
+      }
 
       console.log(`  Title: ${info.title}`);
       console.log(`  Gallery ID: ${galleryId}`);
@@ -118,7 +323,7 @@ export class NhentaiScraper extends BaseScraper {
       if (options.signal) {
         options.signal.removeEventListener('abort', abortHandler);
       }
-      await browser.close();
+      await close();
     }
   }
 
@@ -219,12 +424,18 @@ export class NhentaiScraper extends BaseScraper {
    */
   async browse(sort = 'popular-today', page = 1, query = 'english', refresh = false, options = {}) {
     const { browse } = await import('../features/browse.js');
-    const { waitForCloudflare } = await import('../util/cloudflare.js');
+    let session = null;
 
     return browse(this, sort, page, query, {
       cacheTtl: 24 * 60 * 60 * 1000, // 24 hour cache per sort/query/page combo
       buildBrowseUrl: (s, p, q) => `https://nhentai.net/search/?q=${encodeURIComponent(q)}&sort=${s}&page=${p}`,
-      waitForResults: async (p) => await waitForCloudflare(p, { delayFn: () => this.randomDelay(2000, 3000) }),
+      setupPage: async (p) => { ({ session } = await prepareNhentaiPage(p)); },
+      waitForResults: async (p) => {
+        await settleNhentaiPage(p, session, p.url(), {
+          delayFn: () => this.randomDelay(2000, 3000),
+          waitSelector: '.gallery'
+        });
+      },
       extractResults: async (p) => {
         return await p.evaluate(() => {
           const results = [];
@@ -289,17 +500,18 @@ export class NhentaiScraper extends BaseScraper {
       return cached.data;
     }
 
-    const { browser, page } = await launchBrowser({ stealth: true });
+    const { page, close } = await openNhentaiPage(this);
 
     // Tear the browser down immediately if the caller aborts (e.g. the reader
     // is closed mid-fetch) instead of waiting for navigation to finish.
     const abortHandler = () => {
-      console.log(`  [nhentai] Abort received for gallery ${galleryId}. Closing browser...`);
-      browser.close().catch(() => {});
+      console.log(`  [nhentai] Abort received for gallery ${galleryId}. Closing page...`);
+      close().catch(() => {});
     };
     if (options.signal) options.signal.addEventListener('abort', abortHandler);
 
     try {
+      const { session } = await prepareNhentaiPage(page);
       console.log(`  [nhentai] Fast fetching images for gallery ${galleryId} via thumbnails...`);
 
       let totalPages = 1;
@@ -314,10 +526,16 @@ export class NhentaiScraper extends BaseScraper {
 
       while (hasMoreThumbPages && currentPage <= MAX_THUMB_PAGES) {
          if (options.signal?.aborted) throw new Error('Aborted');
-         await page.goto(`https://nhentai.net/g/${galleryId}/?page=${currentPage}`, {
+         const galleryUrl = currentPage === 1
+           ? `${BASE_URL}/g/${galleryId}/`
+           : `${BASE_URL}/g/${galleryId}/?page=${currentPage}`;
+         await page.goto(galleryUrl, {
            waitUntil: 'domcontentloaded', timeout: 60000
          });
-         await waitForCloudflare(page, { delayFn: () => this.randomDelay(2000, 3000) });
+         await settleNhentaiPage(page, session, galleryUrl, {
+           delayFn: () => this.randomDelay(2000, 3000),
+           waitSelector: '.gallerythumb img'
+         });
 
          const data = await page.evaluate(() => {
            // On first page load, get total pages and title
@@ -347,6 +565,24 @@ export class NhentaiScraper extends BaseScraper {
            return { pageCount: pCount, title: t, thumbs, hasNext };
          });
 
+         if (data.thumbs.length < data.pageCount) {
+           const clickedShowAll = await page.evaluate(() => {
+             const btn = Array.from(document.querySelectorAll('#show-all-images-container button'))
+               .find((b) => /show all/i.test(b.textContent || ''));
+             if (!btn || getComputedStyle(btn).display === 'none') return false;
+             btn.click();
+             return true;
+           }).catch(() => false);
+           if (clickedShowAll) {
+             await new Promise((r) => setTimeout(r, 800));
+             data.thumbs = await page.evaluate(() => (
+               Array.from(document.querySelectorAll('.gallerythumb img'))
+                 .map((img) => img.getAttribute('data-src') || img.src)
+                 .filter((src) => src && src.includes('nhentai.net'))
+             ));
+           }
+         }
+
          if (currentPage === 1) {
             totalPages = data.pageCount;
             title = data.title;
@@ -356,16 +592,7 @@ export class NhentaiScraper extends BaseScraper {
          // Thumbnail: https://t3.nhentai.net/galleries/{mediaId}/{n}t.{ext}
          //   (nhentai sometimes serves a doubled extension, e.g. {n}t.webp.webp)
          // Full:      https://i3.nhentai.net/galleries/{mediaId}/{n}.{ext}
-         let addedThisPage = 0;
-         for (const thumbUrl of data.thumbs) {
-            const m = thumbUrl.match(/\/galleries\/(\d+)\/(\d+)t\.([a-zA-Z0-9]+)/);
-            if (!m) continue;
-            const [, mediaId, pageNum, ext] = m;
-            const page = parseInt(pageNum, 10);
-            if (byPage.has(page)) continue;
-            byPage.set(page, `https://i3.nhentai.net/galleries/${mediaId}/${pageNum}.${ext}`);
-            addedThisPage++;
-         }
+         const addedThisPage = thumbsToFullImageUrls(data.thumbs, byPage);
 
          // Stop if this page contributed no new thumbnails (e.g. nhentai
          // re-served the same single-page grid) to avoid duplicate looping.
@@ -390,15 +617,12 @@ export class NhentaiScraper extends BaseScraper {
       const result = { galleryId, title, pageCount: totalPages, images };
 
       // Cache (immutable URLs); evict oldest entry if over capacity.
-      if (GALLERY_URL_CACHE.size >= GALLERY_URL_CACHE_MAX) {
-        GALLERY_URL_CACHE.delete(GALLERY_URL_CACHE.keys().next().value);
-      }
-      GALLERY_URL_CACHE.set(galleryId, { ts: Date.now(), data: result });
+      cacheGalleryUrls(galleryId, result);
 
       return result;
     } finally {
       if (options.signal) options.signal.removeEventListener('abort', abortHandler);
-      await browser.close().catch(() => {});
+      await close();
     }
   }
 }

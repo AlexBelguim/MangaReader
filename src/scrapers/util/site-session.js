@@ -369,9 +369,9 @@ export function sessionExpiresAt(site, names = []) {
   const entry = sessions.get(site);
   if (!entry) return null;
   const relevant = names.length
-    ? names.map(n => entry.cookies.find(c => c.name === n))
+    ? names.map(n => entry.cookies.find(c => c.name === n)).filter(Boolean)
     : entry.cookies;
-  if (relevant.some(c => !c)) return null;
+  if (!relevant.length) return null;
   const expiries = relevant.map(c => c.expires).filter(e => e !== undefined);
   if (!expiries.length) return null;
   return Math.min(...expiries) * 1000;

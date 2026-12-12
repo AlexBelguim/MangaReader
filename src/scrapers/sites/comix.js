@@ -3,7 +3,7 @@ import { fetchPage, toPuppeteerCookies } from '../util/flaresolverr.js';
 import { deduplicateChapters } from '../util/chapters.js';
 import { extractChapterImages } from '../features/chapter-images.js';
 import { search } from '../features/search.js';
-import { reportChallenge, clearChallenge, isChallengeError } from '../util/challenge.js';
+import { reportChallenge, clearChallenge, isChallengeError, getChallenge } from '../util/challenge.js';
 import { applySiteSession, refreshSiteSession, cookieDomainMatchesSite } from '../util/site-session.js';
 import { waitForCloudflare } from '../util/cloudflare.js';
 
@@ -43,6 +43,45 @@ function throwIfChallenge(url, usedSession = false) {
 }
 
 const CF_TITLE_RE = /just a moment|checking your browser|even geduld/i;
+const CHALLENGE_WIDGET_SELECTOR = 'iframe[src*="challenges.cloudflare.com"], #turnstile-wrapper, .cf-turnstile, [data-sitekey]';
+
+async function hasInPageChallenge(page) {
+  if (!page) return false;
+  if (isChallengeUrl(page.url())) return true;
+  const title = await page.title().catch(() => '');
+  if (CF_TITLE_RE.test(title)) return true;
+  return page.evaluate((sel) => Boolean(document.querySelector(sel)), CHALLENGE_WIDGET_SELECTOR).catch(() => false);
+}
+
+async function hasReaderContent(page) {
+  if (!page) return false;
+  return page.evaluate(() => Boolean(
+    document.querySelector('img.rpage-page__img')
+    || document.querySelector('.rpage-progress__seg')
+    || document.querySelector('main.rpage-main canvas')
+  )).catch(() => false);
+}
+
+/**
+ * Wait until either chapter reader elements mount or a Cloudflare/WAF challenge appears,
+ * stopping early after a chapter API 403 so jobs park quickly instead of timing out.
+ */
+async function waitForReaderOrChallenge(page, signals, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  let blockedSince = 0;
+  while (Date.now() < deadline) {
+    if (await hasReaderContent(page)) return 'ready';
+    if (await hasInPageChallenge(page)) return 'challenge';
+    if (signals?.chapterApiBlocked || signals?.cfChallengeSeen) {
+      if (!blockedSince) blockedSince = Date.now();
+      if (Date.now() - blockedSince >= 2000) return 'challenge';
+    }
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  if (await hasReaderContent(page)) return 'ready';
+  if (signals?.chapterApiBlocked || signals?.cfChallengeSeen || await hasInPageChallenge(page)) return 'challenge';
+  return 'timeout';
+}
 
 const DOMAIN = '.comix.li';
 const BASE_URL = 'https://comix.li';
@@ -139,14 +178,12 @@ async function prepareComixPage(url, page) {
  * page is still that interstitial or is the site's human check. Scraping
  * an interstitial would otherwise "succeed" with no chapters or pages.
  */
-async function settleLanding(page, session = null) {
+async function settleLanding(page, session = null, targetUrl = null) {
   const title = await page.title().catch(() => '');
   if (CF_TITLE_RE.test(title)) {
     const passed = await waitForCloudflare(page, { maxWait: 30000 });
     if (!passed) {
-      throw new Error(session
-        ? 'comix.li: the Cloudflare check did not clear in the headless browser while it was using the saved cookies (FlareSolverr is skipped then). Complete the check in your browser again and paste cookies exported right after it, or forget the saved session on the Scrapers page.'
-        : 'comix.li: the Cloudflare check did not clear in the headless browser.');
+      throw reportChallenge(SITE, targetUrl || page.url(), { usedSession: !!session });
     }
   }
   throwIfChallenge(page.url(), !!session);
@@ -176,10 +213,12 @@ export class ComixScraper extends BaseScraper {
   get supportsSearch() { return true; }
   get supportsSession() { return true; }
   get siteUrl() { return `${BASE_URL}/`; }
-  // `waf_pass` is what /@waf/challenge hands out (about a day); the site
-  // is trusted exactly as long as it lives.
-  get sessionCookieNames() { return ['waf_pass']; }
+  // `cf_clearance` is what Cloudflare Turnstile issues on chapter reads, and
+  // `waf_pass` is what /@waf/challenge hands out.
+  get sessionCookieNames() { return ['cf_clearance', 'waf_pass']; }
   isChallengeUrl(url) { return isChallengeUrl(url); }
+  isAssistedChallengeVisible(page) { return hasInPageChallenge(page); }
+  isAssistedPageReady(page) { return hasReaderContent(page); }
 
   // ── Quick Check ──
 
@@ -234,15 +273,34 @@ export class ComixScraper extends BaseScraper {
     try {
       await page.setUserAgent(DEFAULT_UA);
       const session = await applySiteSession(page, SITE);
-      const response = await page.goto(BASE_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      // The block is a server-side redirect; a Cloudflare interstitial in
-      // between needs a moment to clear.
+      const active = getChallenge(SITE);
+      let checkUrl = BASE_URL;
+      if (active?.url && !isChallengeUrl(active.url)) {
+        try {
+          if (cookieDomainMatchesSite(new URL(active.url).hostname, SITE)) checkUrl = active.url;
+        } catch { /* fallback to BASE_URL */ }
+      }
+
+      const signals = { chapterApiBlocked: false, cfChallengeSeen: false };
+      page.on('response', (res) => {
+        const u = res.url();
+        if (u.includes('/api/v1/chapters/') && [403, 429, 503].includes(res.status())) signals.chapterApiBlocked = true;
+        if (u.includes('challenges.cloudflare.com')) signals.cfChallengeSeen = true;
+      });
+
+      const response = await page.goto(checkUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
       let cfPassed = true;
       const title = await page.title().catch(() => '');
       if (CF_TITLE_RE.test(title)) cfPassed = await waitForCloudflare(page, { maxWait: 30000 });
 
+      let inPageBlocked = false;
+      if (cfPassed && !isChallengeUrl(page.url()) && checkUrl !== BASE_URL) {
+        const outcome = await waitForReaderOrChallenge(page, signals, 8000);
+        inPageBlocked = outcome === 'challenge';
+      }
+
       const finalUrl = page.url();
-      const blocked = isChallengeUrl(finalUrl);
+      const blocked = isChallengeUrl(finalUrl) || inPageBlocked;
       const status = response ? response.status() : undefined;
       let error;
       if (!blocked && !cfPassed) error = 'The Cloudflare check did not clear in the headless browser';
@@ -582,11 +640,20 @@ export class ComixScraper extends BaseScraper {
     // fails. Keep the bytes the reader already received (keyed by the URL
     // the <img> asked for) and hand them to the downloader instead.
     const loadedImages = new Map(); // url -> Promise<Buffer | null>
+    const signals = { chapterApiBlocked: false, cfChallengeSeen: false };
     this.page.on('response', (response) => {
+      const url = response.url();
+      const status = response.status();
+      if (url.includes('/api/v1/chapters/') && [403, 429, 503].includes(status)) {
+        signals.chapterApiBlocked = true;
+      }
+      if (url.includes('challenges.cloudflare.com')) {
+        signals.cfChallengeSeen = true;
+      }
       const request = response.request();
-      if (request.resourceType() !== 'image' || response.status() !== 200) return;
+      if (request.resourceType() !== 'image' || status !== 200) return;
       const body = response.buffer().catch(() => null);
-      loadedImages.set(response.url(), body);
+      loadedImages.set(url, body);
       const first = request.redirectChain()[0];
       if (first) loadedImages.set(first.url(), body);
     });
@@ -600,31 +667,23 @@ export class ComixScraper extends BaseScraper {
 
       console.log(`  Loading chapter: ${targetUrl}`);
       await this.page.goto(targetUrl, {
-        waitUntil: 'networkidle2',
+        waitUntil: 'domcontentloaded',
         timeout: 60000
       });
-      await settleLanding(this.page, session);
+      await settleLanding(this.page, session, targetUrl);
 
-      // Wait for initial render
-      await new Promise(r => setTimeout(r, 3000));
-
-      // Dismiss the "Reader controls" hint overlay and any open settings panel
+      // Dismiss any "Reader controls" hint overlay and wait for either chapter
+      // content or a chapter-level Cloudflare Turnstile / API 403 challenge.
+      await new Promise(r => setTimeout(r, 1000));
       await this.dismissReaderOverlays();
 
-      // Wait for mode-specific interactive elements to fully render
-      await this.page.waitForFunction(() => {
-        const isLongStrip = document.querySelector('main.rpage-main--long-strip') || 
-                           (document.querySelector('.rpage-settings__panel') && 
-                            /STRIP MARGIN/i.test(document.querySelector('.rpage-settings__panel').textContent));
-        if (isLongStrip) {
-          return document.querySelectorAll('img.rpage-page__img').length > 0 || 
-                 document.querySelector('main.rpage-main');
-        } else {
-          return document.querySelectorAll('.rpage-progress__seg').length > 0;
-        }
-      }, { timeout: 15000 }).catch((e) => {
-        console.warn(`  [COMIX] Wait for reader elements timed out: ${e.message}`);
-      });
+      const outcome = await waitForReaderOrChallenge(this.page, signals, 15000);
+      if (outcome === 'challenge' || (!(await hasReaderContent(this.page)) && (signals.chapterApiBlocked || signals.cfChallengeSeen || await hasInPageChallenge(this.page)))) {
+        throw reportChallenge(SITE, targetUrl, { usedSession: !!session });
+      }
+      if (outcome === 'timeout') {
+        console.warn('  [COMIX] Wait for reader elements timed out');
+      }
 
       // Brief settle time
       await new Promise(r => setTimeout(r, 1000));
@@ -661,7 +720,11 @@ export class ComixScraper extends BaseScraper {
       }
 
       console.log(`  Found ${images.length} images (DOM & Canvas-borrowed extraction)`);
-      if (images.length > 0) await noteAccessOk(this.page, session);
+      if (images.length > 0) {
+        await noteAccessOk(this.page, session);
+      } else if (signals.chapterApiBlocked || signals.cfChallengeSeen || await hasInPageChallenge(this.page)) {
+        throw reportChallenge(SITE, targetUrl, { usedSession: !!session });
+      }
 
       // Extract headers for authenticated downloads - the same cookies and
       // identity the page used, so image requests look like the same browser.
