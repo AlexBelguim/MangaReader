@@ -45,6 +45,7 @@ const FRAME_QUALITY = 55;
 const MAX_SESSION_MS = 10 * 60 * 1000;
 const IDLE_CLOSE_MS = 30 * 1000;
 const SOLVE_POLL_MS = 1500;
+const CAPTURE_FALLBACK_MS = 1500;
 const CF_TITLE_RE = /just a moment|checking your browser|even geduld/i;
 
 const MOUSE_TYPES = { mousemove: 'mouseMoved', mousedown: 'mousePressed', mouseup: 'mouseReleased', wheel: 'mouseWheel' };
@@ -74,12 +75,15 @@ class AssistSession {
     this.solved = false;
     this.ended = false;
     this.viewers = new Set();
-    this.timers = { poll: null, deadline: null, idle: null };
+    this.timers = { poll: null, deadline: null, idle: null, fallback: null };
     this.startedAt = Date.now();
     this.initialCookies = new Map();
     this.isChapterStart = false;
     this.sawChallenge = false;
     this.sawApiOk = false;
+    this.lastFrame = null;
+    this.lastFrameAt = 0;
+    this.capturing = false;
   }
 
   emit(event, payload) {
@@ -106,9 +110,9 @@ class AssistSession {
       this.initialCookies.set(`${c.name}|${c.domain}`, c.value);
     }
 
-    let startUrl = gate.url;
+    let startUrl = gate.scraper.assistUrl || gate.url;
     const active = getChallenge(site);
-    if (active?.url && !gate.scraper.isChallengeUrl?.(active.url)) {
+    if (!gate.scraper.assistUrl && active?.url && !gate.scraper.isChallengeUrl?.(active.url)) {
       try {
         if (cookieDomainMatchesSite(new URL(active.url).hostname, site)) startUrl = active.url;
       } catch { /* fallback to gate.url */ }
@@ -152,10 +156,18 @@ class AssistSession {
     const cdp = await page.createCDPSession();
     this.cdp = cdp;
     cdp.on('Page.screencastFrame', ({ data, metadata, sessionId }) => {
+      const frame = {
+        site,
+        data,
+        width: metadata.deviceWidth || VIEWPORT.width,
+        height: metadata.deviceHeight || VIEWPORT.height
+      };
+      this.lastFrame = frame;
+      this.lastFrameAt = Date.now();
+      this.emit('assist:frame', frame);
       if (this.state.status === 'starting' || this.state.status === 'loading') {
         this.setState('streaming', this.solved ? this.state.message : `Complete ${site}'s check in the window below.`);
       }
-      this.emit('assist:frame', { site, data, width: metadata.deviceWidth, height: metadata.deviceHeight });
       cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => { });
     });
     await cdp.send('Page.startScreencast', {
@@ -164,13 +176,51 @@ class AssistSession {
     });
 
     this.timers.poll = setInterval(() => this.checkSolved().catch(() => { }), SOLVE_POLL_MS);
+    this.timers.fallback = setInterval(() => {
+      if (Date.now() - this.lastFrameAt >= CAPTURE_FALLBACK_MS) {
+        this.captureFallbackFrame().catch(() => { });
+      }
+    }, CAPTURE_FALLBACK_MS);
     this.timers.deadline = setTimeout(() => this.end('timeout'), MAX_SESSION_MS);
 
     this.setState('loading', `Opening ${site}…`);
     page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: 45000 })
+      .then(() => {
+        setTimeout(() => this.captureFallbackFrame().catch(() => { }), 600);
+        setTimeout(() => this.captureFallbackFrame().catch(() => { }), 2000);
+      })
       .catch(e => {
         if (!this.ended) this.setState('error', `${site} could not be loaded: ${e.message}`);
       });
+  }
+
+  /** Capture a JPEG screenshot when screencast frames stall on static or iframe-heavy pages. */
+  async captureFallbackFrame() {
+    if (this.ended || !this.cdp || this.capturing || this.viewers.size === 0) return;
+    this.capturing = true;
+    try {
+      const res = await this.cdp.send('Page.captureScreenshot', {
+        format: 'jpeg',
+        quality: FRAME_QUALITY
+      });
+      if (!res?.data || this.ended) return;
+      const frame = {
+        site: this.site,
+        data: res.data,
+        width: VIEWPORT.width,
+        height: VIEWPORT.height
+      };
+      this.lastFrame = frame;
+      this.lastFrameAt = Date.now();
+      this.emit('assist:frame', frame);
+      if (this.state.status === 'starting' || this.state.status === 'loading') {
+        this.setState('streaming', this.solved ? this.state.message : `Complete ${this.site}'s check in the window below.`);
+      }
+    } catch {
+      // Transient CDP state while navigating or closing; ignore.
+    } finally {
+      this.capturing = false;
+    }
   }
 
   /**
@@ -268,6 +318,11 @@ class AssistSession {
     if (this.timers.idle) { clearTimeout(this.timers.idle); this.timers.idle = null; }
     socket.join(roomFor(this.site));
     socket.emit('assist:state', this.state);
+    if (this.lastFrame) {
+      socket.emit('assist:frame', this.lastFrame);
+    } else if (this.cdp && !this.ended) {
+      this.captureFallbackFrame().catch(() => { });
+    }
   }
 
   removeViewer(socket) {

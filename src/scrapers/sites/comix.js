@@ -43,7 +43,7 @@ function throwIfChallenge(url, usedSession = false) {
 }
 
 const CF_TITLE_RE = /just a moment|checking your browser|even geduld/i;
-const CHALLENGE_WIDGET_SELECTOR = 'iframe[src*="challenges.cloudflare.com"], #turnstile-wrapper, .cf-turnstile, [data-sitekey]';
+const CHALLENGE_WIDGET_SELECTOR = 'iframe[src*="/@waf/challenge"], .wafcap__card, iframe[src*="challenges.cloudflare.com"], #turnstile-wrapper, .cf-turnstile, [data-sitekey]';
 
 async function hasInPageChallenge(page) {
   if (!page) return false;
@@ -213,9 +213,11 @@ export class ComixScraper extends BaseScraper {
   get supportsSearch() { return true; }
   get supportsSession() { return true; }
   get siteUrl() { return `${BASE_URL}/`; }
-  // `cf_clearance` is what Cloudflare Turnstile issues on chapter reads, and
-  // `waf_pass` is what /@waf/challenge hands out.
-  get sessionCookieNames() { return ['cf_clearance', 'waf_pass']; }
+  get assistUrl() { return `${BASE_URL}${CHALLENGE_PATH}?return=/`; }
+  // `waf_pass` is what /@waf/challenge hands out after completing Turnstile;
+  // keeping only `waf_pass` ensures assisted solve does not close right after
+  // Cloudflare's site-level `cf_clearance` before the chapter WAF check completes.
+  get sessionCookieNames() { return ['waf_pass']; }
   isChallengeUrl(url) { return isChallengeUrl(url); }
   isAssistedChallengeVisible(page) { return hasInPageChallenge(page); }
   isAssistedPageReady(page) { return hasReaderContent(page); }

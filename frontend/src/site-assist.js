@@ -117,6 +117,7 @@ export function openAssistModal({ site, url, reason, onSolved } = {}) {
 
     let live = false;   // frames arriving and input accepted
     let ended = false;
+    let hasFrame = false;
     const img = new Image();
     let pendingFrame = null;
     img.onload = () => {
@@ -125,6 +126,10 @@ export function openAssistModal({ site, url, reason, onSolved } = {}) {
             canvas.height = img.naturalHeight;
         }
         ctx.drawImage(img, 0, 0);
+        if (!hasFrame) {
+            hasFrame = true;
+            if (!ended) overlay.hidden = true;
+        }
         if (pendingFrame) { const next = pendingFrame; pendingFrame = null; img.src = next; }
     };
     img.onerror = () => { pendingFrame = null; };
@@ -148,7 +153,7 @@ export function openAssistModal({ site, url, reason, onSolved } = {}) {
         if (!state || state.site !== site) return;
         if (state.status === 'streaming') {
             live = true;
-            overlay.hidden = true;
+            if (hasFrame) overlay.hidden = true;
         }
         setStatus(state.status, state.message);
         if (state.status === 'solved') {
@@ -175,7 +180,7 @@ export function openAssistModal({ site, url, reason, onSolved } = {}) {
         // Draw the newest frame; skip intermediates while one is decoding
         if (img.complete && !pendingFrame) img.src = src;
         else pendingFrame = src;
-        if (!live) { live = true; overlay.hidden = true; }
+        if (!live) { live = true; }
     });
 
     // ── Input ──
