@@ -242,6 +242,7 @@ export class ComixScraper extends BaseScraper {
       await this.page.waitForSelector('ul.mchap-list a[href*="chapter-"]', { timeout: 15000 }).catch(() => { });
 
       const allChapters = await this.collectChaptersByPaging({
+        usedSession: !!session,
         // Chapters are listed newest-first, so once a whole page is already
         // known every later page is known too — safe to stop early.
         stopWhen: (pageChapters) =>
@@ -320,10 +321,23 @@ export class ComixScraper extends BaseScraper {
     }
   }
 
+  // Status of the chapter list API for the title page we're on (403 =
+  // the site wants its human check first, see /@waf/challenge).
+  async probeChapterApi() {
+    return this.page.evaluate(async () => {
+      const m = location.pathname.match(/\/title\/([^/-]+)/);
+      if (!m) return null;
+      try {
+        const r = await fetch(`/api/v1/manga/${m[1]}/chapters?page=1&limit=20&order%5Bnumber%5D=desc`, { credentials: 'include' });
+        return r.status;
+      } catch { return null; }
+    }).catch(() => null);
+  }
+
   /**
    * Walk the chapter list page-by-page using the site's button-based pager
-   * (`nav.npager`). Collects chapters from every page until the "Next page"
-   * button disappears (last page reached) or `stopWhen(pageChapters, all)`
+   * (`nav.npager`). Collects chapters from every page until there is no
+   * next page number (last page reached) or `stopWhen(pageChapters, all)`
    * returns true. Requires `this.page` to already be on a manga title page.
    *
    * The list comes from /api/v1/manga/<id>/chapters?page=N, which the site's
@@ -332,7 +346,7 @@ export class ComixScraper extends BaseScraper {
    * walk stops and `this.lastPagingIncomplete` is set, so callers know the
    * older chapters were never seen (not that the site removed them).
    */
-  async collectChaptersByPaging({ stopWhen = null, maxPages = 100 } = {}) {
+  async collectChaptersByPaging({ stopWhen = null, maxPages = 100, usedSession = false } = {}) {
     const LIST_SEL = 'ul.mchap-list a[href*="chapter-"]';
     const RETRY_PAUSES_MS = [5000, 15000, 30000];
     let all = [];
@@ -341,12 +355,22 @@ export class ComixScraper extends BaseScraper {
     const firstHref = () => this.page.evaluate(
       (sel) => document.querySelector(sel)?.getAttribute('href') || null, LIST_SEL
     );
-    const clickNext = () => this.page.evaluate(() => {
-      const btn = document.querySelector('nav.npager button[aria-label="Next page"]');
-      if (!btn || btn.disabled) return false;
-      btn.click();
-      return true;
-    });
+    // Go to page `n` by its number button. Not the "Next page" arrow: the
+    // site hides that arrow as soon as the last page number is in the
+    // pager's 8-number window (on page 25 of 28 it is gone), which cut every
+    // long list short. And a real mouse click through Puppeteer, not
+    // element.click(): the site's script flags untrusted clicks as a bot.
+    const clickPage = async (n) => {
+      const buttons = await this.page.$$('nav.npager button.npager__num');
+      for (const b of buttons) {
+        const label = await b.evaluate(el => el.textContent.trim()).catch(() => '');
+        if (label === String(n)) {
+          await b.click().catch(() => { });
+          return true;
+        }
+      }
+      return false;
+    };
     const waitForChange = (from, timeout) => this.page.waitForFunction((sel, b) => {
       const el = document.querySelector(sel);
       return el && el.getAttribute('href') !== b;
@@ -363,6 +387,17 @@ export class ComixScraper extends BaseScraper {
 
       for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
         const pageChapters = await extractChaptersFromDom(this.page);
+        // An empty first page is usually the site's firewall refusing the
+        // chapter list while the title page itself loads fine. Ask the list
+        // API directly: if it is refused, that is a site check to report -
+        // never "this manga has no chapters", which would be saved as such.
+        if (pageNum === 1 && pageChapters.length === 0) {
+          const status = await this.probeChapterApi();
+          console.log(`  [COMIX] Chapter list empty; chapters API answers ${status ?? 'nothing'}`);
+          if (status !== 200 || await hasInPageChallenge(this.page)) {
+            throw reportChallenge(SITE, this.page.url(), { usedSession });
+          }
+        }
         all = all.concat(pageChapters);
         console.log(`  [COMIX] Page ${pageNum}: ${pageChapters.length} chapters (total ${all.length})`);
 
@@ -371,10 +406,10 @@ export class ComixScraper extends BaseScraper {
           break;
         }
 
-        // Advance via the "Next page" button; it is removed from the DOM on
-        // the last page, which is our signal to stop.
+        // Advance by clicking the next page's number; no such number means
+        // this was the last page.
         const beforeHref = await firstHref();
-        if (!await clickNext()) {
+        if (!await clickPage(pageNum + 1)) {
           console.log(`  [COMIX] No more pages after page ${pageNum}`);
           break;
         }
@@ -387,7 +422,7 @@ export class ComixScraper extends BaseScraper {
           // It may have arrived late while we waited.
           if (await firstHref() !== beforeHref) { changed = true; break; }
           // The pager can sit on a failed page with its buttons intact: ask again.
-          await clickNext();
+          await clickPage(pageNum + 1);
           changed = await waitForChange(beforeHref, 20000);
         }
         if (!changed) {
@@ -452,7 +487,7 @@ export class ComixScraper extends BaseScraper {
       // brief look (the info panel) stops after the first page: the total
       // comes from the page itself, and walking 60 pages of One Piece would
       // hold this scraper - and every download behind it - for minutes.
-      const allChapters = await this.collectChaptersByPaging(brief ? { stopWhen: () => true } : {});
+      const allChapters = await this.collectChaptersByPaging({ usedSession: !!session, ...(brief ? { stopWhen: () => true } : {}) });
       const incomplete = !brief && this.lastPagingIncomplete;
 
       // Deduplicate

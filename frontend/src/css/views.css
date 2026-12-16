@@ -2232,15 +2232,18 @@ body.reader-active .category-fab {
 }
 
 /* Card footer — action buttons */
+/* A grid, so an admin's four buttons wrap into tidy rows instead of running
+   off the card's edge. */
 .scraper-card-footer {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
     gap: 8px;
     padding: var(--space-sm) var(--space-md) var(--space-md);
     border-top: 1px solid var(--border-color, var(--border));
 }
 
 .scraper-card-footer .btn {
-    flex: 1;
+    min-width: 0;
     font-size: 0.82rem;
     padding: 6px 10px;
     justify-content: center;

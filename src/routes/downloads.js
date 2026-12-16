@@ -162,6 +162,10 @@ router.post('/bookmarks/:id/check', async (req, res) => {
                     });
                 }
 
+                if (!mangaInfo.chapters?.length && bookmark.chapters?.length) {
+                    throw new Error('The site returned no chapters (blocked, or its page changed); nothing was changed.');
+                }
+
                 const newChapters = mangaInfo.totalChapters - bookmark.totalChapters;
 
                 // A partial scrape keeps what it didn't reach as it was (and the
@@ -315,6 +319,9 @@ router.post('/check-all', async (req, res) => {
                             });
                         }
 
+                        if (!mangaInfo.chapters?.length && bookmark.chapters?.length) {
+                            throw new Error('The site returned no chapters (blocked, or its page changed); nothing was changed.');
+                        }
                         const newChapters = mangaInfo.totalChapters - bookmark.totalChapters;
                         bookmarkDb.update(bookmark.id, {
                             totalChapters: mangaInfo.totalChapters,
