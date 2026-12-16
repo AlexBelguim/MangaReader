@@ -16,7 +16,7 @@ import { session } from '../session.js';
 import { openTorrentSearchModal } from '../torrent-search.js';
 import { openChapterPagesModal } from '../chapter-pages.js';
 import { openFolderImportModal } from '../folder-import.js';
-import { openVolumeManager } from '../volume-manager.js';
+import { openVolumeManager } from '../volume-manager.js';
 import { confirmDialog, promptDialog } from '../utils/dialog.js';
 
 const CHAPTERS_PER_PAGE = 50;
@@ -1413,10 +1413,11 @@ export function setupListeners() {
       btn.disabled = true;
       btn.innerHTML = `${icon('loader', { spin: true })} Checking...`;
       showToast('Checking for updates...', 'info');
-      await api.post(`/bookmarks/${manga.id}/check`);
+      const result = await api.post(`/bookmarks/${manga.id}/check`);
       await loadData(manga.id);
       mount([manga.id]);
-      showToast('Check complete!', 'success');
+      if (result?.warning) showToast(result.warning, 'warning');
+      else showToast('Check complete!', 'success');
     } catch (error) {
       showToast('Check failed: ' + error.message, 'error');
       if (btn) {

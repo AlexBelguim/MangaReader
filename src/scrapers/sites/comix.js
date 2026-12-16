@@ -325,54 +325,80 @@ export class ComixScraper extends BaseScraper {
    * (`nav.npager`). Collects chapters from every page until the "Next page"
    * button disappears (last page reached) or `stopWhen(pageChapters, all)`
    * returns true. Requires `this.page` to already be on a manga title page.
+   *
+   * The list comes from /api/v1/manga/<id>/chapters?page=N, which the site's
+   * firewall starts refusing (403/429) after a burst of pages. A page that
+   * doesn't arrive is retried with growing pauses; if it still doesn't, the
+   * walk stops and `this.lastPagingIncomplete` is set, so callers know the
+   * older chapters were never seen (not that the site removed them).
    */
   async collectChaptersByPaging({ stopWhen = null, maxPages = 100 } = {}) {
     const LIST_SEL = 'ul.mchap-list a[href*="chapter-"]';
+    const RETRY_PAUSES_MS = [5000, 15000, 30000];
     let all = [];
-    let prevFirstHref = null;
+    this.lastPagingIncomplete = false;
 
-    for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+    const firstHref = () => this.page.evaluate(
+      (sel) => document.querySelector(sel)?.getAttribute('href') || null, LIST_SEL
+    );
+    const clickNext = () => this.page.evaluate(() => {
+      const btn = document.querySelector('nav.npager button[aria-label="Next page"]');
+      if (!btn || btn.disabled) return false;
+      btn.click();
+      return true;
+    });
+    const waitForChange = (from, timeout) => this.page.waitForFunction((sel, b) => {
+      const el = document.querySelector(sel);
+      return el && el.getAttribute('href') !== b;
+    }, { timeout }, LIST_SEL, from).then(() => true, () => false);
+
+    let lastApiStatus = null;
+    const onResponse = (res) => {
+      if (/\/api\/v1\/manga\/[^/]+\/chapters/.test(res.url())) lastApiStatus = res.status();
+    };
+    this.page.on('response', onResponse);
+
+    try {
       await this.page.waitForSelector(LIST_SEL, { timeout: 15000 }).catch(() => { });
 
-      const beforeHref = await this.page.evaluate(
-        (sel) => document.querySelector(sel)?.getAttribute('href') || null, LIST_SEL
-      );
+      for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+        const pageChapters = await extractChaptersFromDom(this.page);
+        all = all.concat(pageChapters);
+        console.log(`  [COMIX] Page ${pageNum}: ${pageChapters.length} chapters (total ${all.length})`);
 
-      // Safety: if the list didn't change after a click, stop to avoid looping.
-      if (prevFirstHref !== null && beforeHref === prevFirstHref) {
-        console.log(`  [COMIX] Page ${pageNum} unchanged, stopping pagination`);
-        break;
+        if (stopWhen && stopWhen(pageChapters, all)) {
+          console.log(`  [COMIX] Stop condition met after page ${pageNum}`);
+          break;
+        }
+
+        // Advance via the "Next page" button; it is removed from the DOM on
+        // the last page, which is our signal to stop.
+        const beforeHref = await firstHref();
+        if (!await clickNext()) {
+          console.log(`  [COMIX] No more pages after page ${pageNum}`);
+          break;
+        }
+
+        let changed = await waitForChange(beforeHref, 20000);
+        for (let attempt = 0; !changed && attempt < RETRY_PAUSES_MS.length; attempt++) {
+          const pause = RETRY_PAUSES_MS[attempt];
+          console.log(`  [COMIX] Page ${pageNum + 1} didn't load (chapters API: ${lastApiStatus ?? 'no answer'}); retrying in ${pause / 1000}s`);
+          await new Promise(r => setTimeout(r, pause));
+          // It may have arrived late while we waited.
+          if (await firstHref() !== beforeHref) { changed = true; break; }
+          // The pager can sit on a failed page with its buttons intact: ask again.
+          await clickNext();
+          changed = await waitForChange(beforeHref, 20000);
+        }
+        if (!changed) {
+          console.log(`  [COMIX] Gave up at page ${pageNum + 1}: the list stopped loading (chapters API: ${lastApiStatus ?? 'no answer'}). Older chapters were not read.`);
+          this.lastPagingIncomplete = true;
+          break;
+        }
+        await this.randomDelay(800, 1500);
       }
-      prevFirstHref = beforeHref;
-
-      const pageChapters = await extractChaptersFromDom(this.page);
-      all = all.concat(pageChapters);
-      console.log(`  [COMIX] Page ${pageNum}: ${pageChapters.length} chapters (total ${all.length})`);
-
-      if (stopWhen && stopWhen(pageChapters, all)) {
-        console.log(`  [COMIX] Stop condition met after page ${pageNum}`);
-        break;
-      }
-
-      // Advance via the "Next page" button; it is removed from the DOM on the
-      // last page, which is our signal to stop.
-      const advanced = await this.page.evaluate(() => {
-        const btn = document.querySelector('nav.npager button[aria-label="Next page"]');
-        if (!btn || btn.disabled) return false;
-        btn.click();
-        return true;
-      });
-      if (!advanced) {
-        console.log(`  [COMIX] No more pages after page ${pageNum}`);
-        break;
-      }
-
-      // Wait for the list to re-render (first chapter link changes).
-      await this.page.waitForFunction((b) => {
-        const el = document.querySelector('ul.mchap-list a[href*="chapter-"]');
-        return el && el.getAttribute('href') !== b;
-      }, { timeout: 10000 }, beforeHref).catch(() => { });
-      await this.randomDelay(300, 600);
+    } finally {
+      this.page.off('response', onResponse);
     }
 
     return all;
@@ -427,17 +453,21 @@ export class ComixScraper extends BaseScraper {
       // comes from the page itself, and walking 60 pages of One Piece would
       // hold this scraper - and every download behind it - for minutes.
       const allChapters = await this.collectChaptersByPaging(brief ? { stopWhen: () => true } : {});
+      const incomplete = !brief && this.lastPagingIncomplete;
 
       // Deduplicate
       const { chapters, duplicateChapters, uniqueCount } = deduplicateChapters(allChapters);
-      console.log(`  Found ${chapters.length} total chapters (${uniqueCount} unique, ${duplicateChapters.length} have duplicates)`);
+      console.log(`  Found ${chapters.length} total chapters (${uniqueCount} unique, ${duplicateChapters.length} have duplicates)${incomplete ? ' - INCOMPLETE, the list stopped loading' : ''}`);
       if (chapters.length > 0) await noteAccessOk(this.page, session);
 
       return {
         url: targetUrl, website: this.websiteName, title,
         totalChapters: totalFromPage || chapters.length,
         uniqueChapters: uniqueCount,
-        chapters, duplicateChapters, cover, description
+        chapters, duplicateChapters, cover, description,
+        // Only part of the chapter list was read: chapters missing from it
+        // were not seen, not removed from the site.
+        incomplete
       };
     } finally {
       await this.closePage();

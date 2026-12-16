@@ -164,11 +164,14 @@ router.post('/bookmarks/:id/check', async (req, res) => {
 
                 const newChapters = mangaInfo.totalChapters - bookmark.totalChapters;
 
+                // A partial scrape keeps what it didn't reach as it was (and the
+                // duplicate list, which it would otherwise cut down to its part).
                 bookmarkDb.update(bookmark.id, {
                     totalChapters: mangaInfo.totalChapters,
                     chapters: mangaInfo.chapters,
                     cover: mangaInfo.cover,
-                    duplicateChapters: mangaInfo.duplicateChapters
+                    partialScrape: !!mangaInfo.incomplete,
+                    ...(mangaInfo.incomplete ? {} : { duplicateChapters: mangaInfo.duplicateChapters })
                 }, req.user.id);
 
                 if (mangaInfo.cover && mangaInfo.cover !== bookmark.remoteCover) {
@@ -179,7 +182,10 @@ router.post('/bookmarks/:id/check', async (req, res) => {
                 }
 
                 const updated = await bookmarkDb.getById(bookmark.id, req.user.id);
-                return { ...updated, newChaptersCount: newChapters };
+                return {
+                    ...updated, newChaptersCount: newChapters,
+                    ...(mangaInfo.incomplete ? { warning: 'The site stopped sending its chapter list part-way, so older chapters were not checked. Try the refresh again in a few minutes.' } : {})
+                };
             }
         });
 
@@ -314,7 +320,8 @@ router.post('/check-all', async (req, res) => {
                             totalChapters: mangaInfo.totalChapters,
                             chapters: mangaInfo.chapters,
                             cover: mangaInfo.cover,
-                            duplicateChapters: mangaInfo.duplicateChapters
+                            partialScrape: !!mangaInfo.incomplete,
+                            ...(mangaInfo.incomplete ? {} : { duplicateChapters: mangaInfo.duplicateChapters })
                         }, req.user.id);
 
                         results.push({

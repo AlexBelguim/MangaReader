@@ -910,8 +910,13 @@ export const bookmarkDb = {
             // Mark chapters not in new scrape as "removed_from_remote" but DON'T delete them.
             // Locked chapters are exempt - their state must not change. So are
             // local:// rows (extracted files, combined chapters): they were
-            // never on the remote to begin with.
-            for (const existing of existingChapters) {
+            // never on the remote to begin with. A partial scrape (the site
+            // stopped serving its chapter list part-way) proves nothing about
+            // the chapters it didn't reach, so it marks nothing.
+            if (updates.partialScrape) {
+                console.log(`[DB Update] Partial scrape for ${id}: kept chapters it didn't reach as they were`);
+            }
+            for (const existing of (updates.partialScrape ? [] : existingChapters)) {
                 if (!newUrls.has(existing.url) && !lockedNumbers.has(existing.number) && !String(existing.url).startsWith('local://')) {
                     updateRemoved.run(id, existing.url);
                     console.log(`[DB Update] Marked chapter ${existing.number} as removed_from_remote (preserving data)`);
