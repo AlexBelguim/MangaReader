@@ -360,14 +360,21 @@ export class ComixScraper extends BaseScraper {
     // pager's 8-number window (on page 25 of 28 it is gone), which cut every
     // long list short. And a real mouse click through Puppeteer, not
     // element.click(): the site's script flags untrusted clicks as a bot.
-    const clickPage = async (n) => {
+    // If the mouse click doesn't land (the button can sit under a sticky
+    // bar or outside the pager's scrolled strip), `trusted: false` falls back
+    // to a script click, which the site still serves.
+    const clickPage = async (n, { trusted = true } = {}) => {
       const buttons = await this.page.$$('nav.npager button.npager__num');
       for (const b of buttons) {
         const label = await b.evaluate(el => el.textContent.trim()).catch(() => '');
-        if (label === String(n)) {
-          await b.click().catch(() => { });
-          return true;
+        if (label !== String(n)) continue;
+        if (trusted) {
+          await b.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'center' })).catch(() => { });
+          await b.click().catch(e => console.log(`  [COMIX] Mouse click on page ${n} failed: ${e.message}`));
+        } else {
+          await b.evaluate(el => el.click()).catch(() => { });
         }
+        return true;
       }
       return false;
     };
@@ -414,7 +421,12 @@ export class ComixScraper extends BaseScraper {
           break;
         }
 
-        let changed = await waitForChange(beforeHref, 20000);
+        let changed = await waitForChange(beforeHref, 8000);
+        if (!changed && await firstHref() === beforeHref) {
+          console.log(`  [COMIX] Mouse click on page ${pageNum + 1} did nothing; using a script click`);
+          await clickPage(pageNum + 1, { trusted: false });
+          changed = await waitForChange(beforeHref, 20000);
+        }
         for (let attempt = 0; !changed && attempt < RETRY_PAUSES_MS.length; attempt++) {
           const pause = RETRY_PAUSES_MS[attempt];
           console.log(`  [COMIX] Page ${pageNum + 1} didn't load (chapters API: ${lastApiStatus ?? 'no answer'}); retrying in ${pause / 1000}s`);
@@ -422,7 +434,7 @@ export class ComixScraper extends BaseScraper {
           // It may have arrived late while we waited.
           if (await firstHref() !== beforeHref) { changed = true; break; }
           // The pager can sit on a failed page with its buttons intact: ask again.
-          await clickPage(pageNum + 1);
+          await clickPage(pageNum + 1, { trusted: false });
           changed = await waitForChange(beforeHref, 20000);
         }
         if (!changed) {
